@@ -155,6 +155,68 @@ impl Overlay {
     ) -> KernelObservation<T> {
         self.observe_visit(mount, serial, handle, lookup, None, decide)
     }
+    /// Decide a rooted name using the caller's ordinary lookup for
+    /// each component, on the same rows. No acquisition until the entire
+    /// name is known. A projection acquires nothing even on success.
+    #[cfg(windows)]
+    pub fn observe_kernel_path<T, N>(
+        &self,
+        mount: KernelMount,
+        names: &[N],
+        bytes: fn(&N) -> &[u8],
+        acquire: bool,
+        mut decide: impl FnMut(SourceRows<'_>, BaseSource, u64, &N) -> OverlayResult<KernelDecision<T>>,
+    ) -> (KernelObservation<T>, Vec<u64>) {
+        let mut lookups = Vec::new();
+        let mut pending = None;
+        let mut reply = self.observe_kernel_visit(mount, mount.root, None, None, |rows, source| {
+            if names.is_empty() || names.len() > KernelMount::PATH_WINDOW {
+                return Err(OverlayError::Invalid("kernel path window"));
+            }
+            let mut parent = mount.root;
+            let mut steps = Vec::with_capacity(if acquire { names.len() } else { 0 });
+            let mut last = None;
+            for name in names {
+                let (child, value) = match decide(rows, source, parent, name)? {
+                    KernelDecision::Finished {
+                        inode: Some(child),
+                        value,
+                    } => (child, value),
+                    pending_or_refused => return Ok(pending_or_refused),
+                };
+                inode::check(&child)?;
+                if child.nlink == 0 && child.serial != mount.root {
+                    return Err(OverlayError::Missing);
+                }
+                if acquire {
+                    steps.push((parent, child.serial, child.kind, bytes(name)));
+                }
+                last = Some(value);
+                parent = child.serial;
+            }
+            // Keep the deciding value and the exact candidate list
+            // even if registration of a later component fails.
+            pending = last;
+            lookups.reserve_exact(steps.len());
+            for (parent, child, kind, name) in steps {
+                self.add_kernel_lookup(mount, child)?;
+                lookups.push(child);
+                if kind == InodeKind::Directory {
+                    self.set_kernel_parent(mount, child, parent, name)?;
+                } else if kind == InodeKind::File {
+                    self.note_kernel_name(mount, child, parent, name)?;
+                }
+            }
+            let value = pending
+                .take()
+                .ok_or(OverlayError::Invalid("empty kernel path"))?;
+            Ok(KernelDecision::Finished { inode: None, value })
+        });
+        if pending.is_some() {
+            reply.decision = pending;
+        }
+        (reply, lookups)
+    }
     /// OPEN of a regular file in one visit, under the kernel's lookup
     /// reference on the inode. The same bounded decision; when it finishes
     /// with the file, its descriptor, which names the request that

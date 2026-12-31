@@ -22,6 +22,14 @@ A disk process failure leaves its original `runtime` files in place. A
 confirmed clean replacement creates a new template and overlay in a fresh
 `recovered` sibling. Only its own files can retire on verified close.
 
+For a Windows [path observation](../../../../engine/crates/layerfs-overlay/src/kernel/visit.rs),
+one owner job checks a bounded chain starting at the mount root. Each
+step uses the ordinary lookup decision and verifies the named inode.
+Only a complete positive lookup can register the ordered references
+and directory parents. The observation records candidate serials even
+when completion fails. Only successful completion allows adoption.
+A by-name attribute projection registers no references.
+
 ## Picture
 
 ```text

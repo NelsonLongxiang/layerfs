@@ -86,3 +86,10 @@ pub struct KernelApplied {
     pub publication: Publication,
     pub file: Option<OpenFile>,
 }
+
+#[cfg(windows)]
+impl KernelMount {
+    /// Maximum steps inside a single Windows name observation.
+    /// Longer paths still work via individual component visits.
+    pub const PATH_WINDOW: usize = 8;
+}

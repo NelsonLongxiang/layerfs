@@ -30,6 +30,7 @@ pub struct Handle {
     pub(crate) read: Option<crate::mapped_reads::Read>,
     pub(crate) custody: Option<Custody>,
     pub(crate) stat: ViewStat,
+    pub(crate) generation: Option<u64>,
     pub(crate) access: crate::opening::Access,
     pub(crate) retained: Arc<Retained>,
 }
@@ -154,7 +155,17 @@ impl Handle {
         if !self.belongs(context) {
             return Err(ReadError::Invalid("foreign mount handle"));
         }
+        if !Arc::ptr_eq(&self.retained, &context.retained) {
+            return Err(ReadError::Invalid("foreign disk handle"));
+        }
+        // Even an unchanged handle must observe a stopped fence or
+        // a poisoned binding. Only the Getattr visit can be elided.
         let services = context.acquire().map_err(ReadError::Request)?;
+        if let Some(opened) = self.generation {
+            if context.view.generation() == Some(opened) && context.serving() {
+                return Ok(self.stat.clone());
+            }
+        }
         let request = context.next_request().map_err(ReadError::Request)?;
         let answer = KernelRead::prepare(
             services,

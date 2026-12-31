@@ -6,7 +6,7 @@ use crate::services::DrainError;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -16,35 +16,28 @@ pub(crate) struct Pending(Mutex<BTreeMap<Arc<str>, usize>>);
 /// identity, lookup release and deletion authority never come from it.
 pub(crate) struct Read {
     name: Arc<str>,
-    pending: OnceLock<Arc<Pending>>,
+    pending: Arc<Pending>,
 }
-
 impl Read {
-    pub(crate) fn new(name: &str) -> Self {
+    // Unmodified opens may receive no Cleanup. Keep a hint until the
+    // descriptor's actual Close even if the reader drops its user handle.
+    pub(crate) fn new(name: &str, list: &Arc<Pending>) -> Self {
+        let name: Arc<str> = name.into();
+        let mut names = list.0.lock().unwrap_or_else(|e| e.into_inner());
+        *names.entry(name.clone()).or_default() += 1;
         Self {
-            name: Arc::from(name),
-            pending: OnceLock::new(),
+            name,
+            pending: list.clone(),
         }
     }
-
-    pub(crate) fn cleanup(&self, list: &Arc<Pending>) {
-        self.pending.get_or_init(|| {
-            let mut names = list.0.lock().unwrap_or_else(|e| e.into_inner());
-            *names.entry(self.name.clone()).or_default() += 1;
-            list.clone()
-        });
-    }
 }
-
 impl Drop for Read {
     fn drop(&mut self) {
-        if let Some(list) = self.pending.get() {
-            let mut names = list.0.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(remaining) = names.get_mut(&self.name) {
-                *remaining -= 1;
-                if *remaining == 0 {
-                    names.remove(&self.name);
-                }
+        let mut names = self.pending.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(remaining) = names.get_mut(&self.name) {
+            *remaining -= 1;
+            if *remaining == 0 {
+                names.remove(&self.name);
             }
         }
     }

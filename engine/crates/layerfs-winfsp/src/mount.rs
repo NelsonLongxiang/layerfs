@@ -75,6 +75,9 @@ fn volume_serial() -> u32 {
 pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mounted, StartFailure> {
     let mount_point = claim.letter().point();
     let interface = interface();
+    // The private read-only disk cannot write, commit or accept a new
+    // branch head. Its file attributes are stable for the mount lifetime.
+    let immutable = !context.writable() && context.view.generation().is_some();
     let params = ffi::FSP_FSCTL_VOLUME_PARAMS {
         Version: std::mem::size_of::<ffi::FSP_FSCTL_VOLUME_PARAMS>() as u16,
         SectorSize: 512,
@@ -85,12 +88,18 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
         TransactTimeout: 0,
         IrpTimeout: 600000,
         IrpCapacity: 1000,
-        // File metadata and directory sizes must reflect the published view.
-        FileInfoTimeout: 0,
+        // No driver metadata reuse for writable or externally mutable views.
+        FileInfoTimeout: if immutable { 1_000 } else { 0 },
         // Case-sensitive, case-preserving, Unicode. Each Open returns a
         // distinct descriptor (UmFileContextIsUserContext2). Flush and purge
         // the kernel file cache on cleanup before releasing that descriptor.
-        Flags: 0b111 | (1 << 14) | (1 << 16) | if context.writable() { 0 } else { 1 << 9 },
+        // PostCleanupWhenModifiedOnly suppresses clean round trips.
+        // Only Close releases handles, including delayed mapped readers.
+        Flags: 0b111
+            | (1 << 10)
+            | (1 << 14)
+            | (1 << 16)
+            | if context.writable() { 0 } else { 1 << 9 },
         Prefix: [0; 192],
         FileSystemName: {
             // LayerFS marker: the volume names its file system.
@@ -100,7 +109,9 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
             }
             name
         },
-        AdditionalFlags: 0,
+        // V1 timeout overrides. Never extend security, directory reply,
+        // volume, stream or extended attribute cache lifetimes.
+        AdditionalFlags: if immutable { 0b1_1111 } else { 0 },
         VolumeInfoTimeout: 0,
         DirInfoTimeout: 0,
         SecurityTimeout: 0,

@@ -14,6 +14,7 @@ use layerfs_vfs::requests::KernelRead;
 use layerfs_vfs::{KernelReadOperation, Refusal, ViewStat};
 struct Projection {
     stat: ViewStat,
+    lookups: Vec<u64>,
     file: Option<OpenFile>,
     directory: Option<KernelDirectory>,
 }
@@ -63,11 +64,28 @@ fn visit(
         .value()
         .map(|v| Projection {
             stat: v.stat.clone(),
+            lookups: match &v.original.decision {
+                Some(layerfs_vfs::KernelReadDecision::Path { lookups, .. }) => lookups.clone(),
+                _ => Vec::new(),
+            },
             file: v.file,
             directory: v.directory,
         })
         .map_err(ReadError::Refused);
     if let Ok(value) = &value {
+        if let KernelReadOperation::Inspect { names, acquire } = &operation {
+            let complete = if *acquire {
+                value.lookups.len() == names.len()
+                    && value.lookups.last() == Some(&value.stat.serial)
+            } else {
+                value.lookups.is_empty()
+            };
+            if !complete {
+                return Err(ReadError::Visit(Box::new(answer.retain(Box::new(
+                    std::io::Error::other("path observation returned inconsistent ownership"),
+                )))));
+            }
+        }
         if matches!(
             operation,
             KernelReadOperation::Open { .. } | KernelReadOperation::Opendir { .. }
@@ -142,12 +160,7 @@ pub(crate) fn parse(path: &str) -> Result<LogicalPath, Arc<OpenFailure>> {
         .map_err(|_| OpenFailure::unowned(ReadError::Refused(Refusal::Invalid)))
 }
 
-/// Keep every path lookup on its original request until the consumer
-/// transfers it to a descriptor or explicitly releases it.
-pub(crate) fn walk(
-    context: &Context,
-    path: &LogicalPath,
-) -> Result<(Custody, ViewStat), Arc<OpenFailure>> {
+fn begin(context: &Context) -> Result<Custody, Arc<OpenFailure>> {
     let visit_guard = context
         .admission
         .enter()
@@ -155,14 +168,32 @@ pub(crate) fn walk(
     let services = context
         .acquire()
         .map_err(|e| OpenFailure::unowned(ReadError::Request(e)))?;
-    let mut custody = Custody {
+    Ok(Custody {
         services,
         mount: context.mount,
         serial: context.mount.root_serial(),
         descriptor: None,
         lookups: Vec::new(),
         _visit: visit_guard,
-    };
+    })
+}
+
+/// Keep every path lookup on its original request until the consumer
+/// transfers it to a descriptor or explicitly releases it.
+pub(crate) fn walk(
+    context: &Context,
+    path: &LogicalPath,
+) -> Result<(Custody, ViewStat), Arc<OpenFailure>> {
+    let mut custody = begin(context)?;
+    if let Some(operation) = KernelReadOperation::inspect(path, true) {
+        let value = match visit(context, &custody, operation) {
+            Ok(value) => value,
+            Err(cause) => return Err(abort(context, custody, cause)),
+        };
+        custody.serial = value.stat.serial;
+        custody.lookups = value.lookups;
+        return Ok((custody, value.stat));
+    }
     // Lookup checks the live parent and its type in the same owner visit
     // that resolves the child. Only a root open needs a separate Getattr.
     let mut stat = None;
@@ -235,6 +266,7 @@ pub fn open(
     let metadata_only = access & !METADATA == 0;
     let access = Access::checked(context, options, access)
         .map_err(|reason| OpenFailure::unowned(ReadError::Refused(reason)))?;
+    let generation = context.view.generation();
     let (mut custody, stat) = walk(context, &parse(path)?)?;
     let directory = stat.kind == InodeKind::Directory;
     if stat.kind == InodeKind::Symlink {
@@ -313,8 +345,9 @@ pub fn open(
         }
     }
     Ok(Handle {
+        generation,
         read: (reads_data && !directory && !access.writable && !access.deletable)
-            .then(|| crate::mapped_reads::Read::new(path)),
+            .then(|| crate::mapped_reads::Read::new(path, &context.reads)),
         custody: Some(custody),
         stat,
         access,
@@ -322,11 +355,19 @@ pub fn open(
     })
 }
 
-/// Resolves one path to its stat without opening a descriptor: the
-/// security-by-name lookup WinFsp performs before Create/Open. Answers
-/// the engine stat after releasing known lookups, or original failed custody.
+/// A security query projects attributes without retaining a kernel
+/// owner. Longer paths still use bounded ordinary lookup visits and
+/// release their exact references before returning.
 pub fn resolve_stat(context: &Context, path: &str) -> Result<ViewStat, Arc<OpenFailure>> {
-    let (mut custody, stat) = walk(context, &parse(path)?)?;
+    let path = parse(path)?;
+    if let Some(operation) = KernelReadOperation::inspect(&path, false) {
+        let custody = begin(context)?;
+        return match visit(context, &custody, operation) {
+            Ok(value) => Ok(value.stat),
+            Err(error) => Err(abort(context, custody, error)),
+        };
+    }
+    let (mut custody, stat) = walk(context, &path)?;
     if let Err(cause) = custody.release() {
         // The first disposal failed; retain its exact remaining lookups and
         // never retry that forget through the ordinary abort cleanup path.

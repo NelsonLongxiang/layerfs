@@ -183,12 +183,18 @@ impl Workspace {
         {
             return Err(OverlayError::Stale.into());
         }
-        if !matches!(
+        let supported = matches!(
             operation,
             KernelReadOperation::Lookup { .. }
                 | KernelReadOperation::Getattr { .. }
                 | KernelReadOperation::ReacquireLeaf { .. }
-        ) {
+        );
+        #[cfg(windows)]
+        let supported = supported
+            || (matches!(operation, KernelReadOperation::Inspect { .. })
+                && handle.is_none()
+                && serial == mount.root_serial());
+        if !supported {
             return Err(ContentError::InvalidRecord("kernel visit operation").into());
         }
         Ok(KernelReadVisit {
@@ -323,6 +329,38 @@ impl KernelReadVisit {
             _ => None,
         };
         let none = BaseFacts::default();
+        #[cfg(windows)]
+        if let KernelReadOperation::Inspect { names, acquire } = &self.operation {
+            let (mut reply, lookups) = db.observe_kernel_path(
+                self.mount,
+                names,
+                PathName::as_bytes,
+                *acquire,
+                |rows, source, parent, name| {
+                    let facts = self.facts.of(source.root()).unwrap_or(&none);
+                    let own = self.resident.identity().0.to_bytes() == source.root();
+                    let operation = KernelReadOperation::Lookup {
+                        parent,
+                        name: name.clone(),
+                    };
+                    decide_read(
+                        &operation,
+                        facts,
+                        own.then_some(&self.resident),
+                        self.mount,
+                        rows,
+                        parent,
+                    )
+                },
+            );
+            if *acquire {
+                reply.decision = reply.decision.map(|decision| match decision {
+                    KernelReadDecision::Value(leaf) => KernelReadDecision::Path { leaf, lookups },
+                    other => other,
+                });
+            }
+            return reply;
+        }
         let decide = |rows: SourceRows<'_>, source: BaseSource| {
             let facts = self.facts.of(source.root()).unwrap_or(&none);
             let own = self.resident.identity().0.to_bytes() == source.root();
@@ -404,7 +442,9 @@ impl KernelMutationVisit {
                 }
                 KernelReadDecision::Refused { refusal, .. } => return Ok(reject(refusal)),
                 KernelReadDecision::Failed(error) => return Err(error),
-                KernelReadDecision::Reacquired(_) => return Ok(reject(Refusal::Invalid)),
+                KernelReadDecision::Reacquired(_) | KernelReadDecision::Path { .. } => {
+                    return Ok(reject(Refusal::Invalid))
+                }
             }
         }
         match job.decide_visit(db, rows, mount)? {

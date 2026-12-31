@@ -217,6 +217,9 @@ impl Disk {
         } else {
             Context::new(ports, Fence::default(), token)
         };
+        // This private Workspace has one disk and no out-of-band
+        // mutations. Publication waits for the last Close on that disk.
+        let context = context.exclusive_view();
         let context = match mode {
             Start::Supervised(_, notify, _) if writable => context.watch(notify),
             _ => context,

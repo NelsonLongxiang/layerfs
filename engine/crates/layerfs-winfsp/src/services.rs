@@ -17,6 +17,7 @@ pub struct Context {
     pub(crate) admission: crate::admission::Admission,
     pub(crate) volume: Option<String>,
     pub(crate) reads: Arc<crate::mapped_reads::Pending>,
+    pub(crate) view: View,
     dispatcher: AtomicU8,
     writable: bool,
     watch: Option<Watch>,
@@ -116,6 +117,7 @@ impl Context {
             admission: Default::default(),
             volume: None,
             reads: Arc::default(),
+            view: View::default(),
             dispatcher: AtomicU8::new(0),
             writable: false,
             watch: None,
@@ -133,6 +135,14 @@ impl Context {
             ..Self::new(services, fence, mount)
         }
     }
+    /// Opt in only for an overlay whose sole writers are this disk's
+    /// callbacks. Install and revocation require exclusive admission.
+    /// A read-only host must keep the snapshot fixed until unmount.
+    pub fn exclusive_view(mut self) -> Self {
+        self.view = View(Some(Mutex::default()));
+        self
+    }
+
     /// Install the private owner notification before admitting any callback.
     pub fn watch(mut self, send: Notify) -> Self {
         self.watch = Some(Watch {
@@ -225,3 +235,40 @@ impl Context {
 }
 
 pub(crate) use layerfs_vfs::ports::wait::wait as block_on;
+
+/// An Open observation is reusable only on the same live handle and
+/// while no mutation has overlapped or followed it. The counter covers
+/// the disk, so an alias, parent change or different writer also invalidates it.
+#[derive(Default)]
+pub(crate) struct View(Option<Mutex<Revision>>);
+
+#[derive(Default)]
+struct Revision {
+    generation: u64,
+    writers: usize,
+}
+pub(crate) struct Change<'a>(&'a Mutex<Revision>);
+
+impl View {
+    pub(crate) fn generation(&self) -> Option<u64> {
+        let state = self.0.as_ref()?.lock().ok()?;
+        (state.writers == 0 && state.generation != u64::MAX).then_some(state.generation)
+    }
+
+    // This lock orders only the two counters, never an engine call.
+    // A poisoned lock or saturated generation disables reuse indefinitely.
+    pub(crate) fn changing(&self) -> Option<Change<'_>> {
+        let lock = self.0.as_ref()?;
+        let mut state = lock.lock().ok()?;
+        state.generation = state.generation.saturating_add(1);
+        state.writers += 1;
+        Some(Change(lock))
+    }
+}
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.writers -= 1;
+        }
+    }
+}

@@ -121,6 +121,7 @@ pub(crate) fn create_open(
     if let Err(status) = context.before_change() {
         return Err(release_parent(context, custody, status));
     }
+    let _change = context.view.changing();
     let mutation = match KernelMutation::perform(custody.services.clone(), request) {
         Ok(m) => m,
         Err(error) => {
@@ -155,6 +156,7 @@ pub(crate) fn create_open(
     };
     Ok((
         Handle {
+            generation: None,
             read: None,
             custody: Some(custody),
             stat,

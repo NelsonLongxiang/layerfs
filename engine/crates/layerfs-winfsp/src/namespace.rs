@@ -100,6 +100,7 @@ fn guarded(
     if !check_only {
         context.before_change()?;
     }
+    let _change = context.view.changing();
     let mutation = KernelMutation::perform(parent.services.clone(), request)
         .map_err(|error| write::failure(context, error))?;
     let reply = mutation.value().map(|_| ()).map_err(|reason| match reason {

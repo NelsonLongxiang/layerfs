@@ -15,6 +15,13 @@ pub enum KernelReadOperation {
         parent: u64,
         name: PathName,
     },
+    /// Rooted Windows path. A real open takes all component
+    /// references together. A by-name projection takes none.
+    #[cfg(windows)]
+    Inspect {
+        names: Arc<[PathName]>,
+        acquire: bool,
+    },
     /// A mount-validated serial whose lookup reference was collected.
     ReacquireLeaf {
         serial: u64,
@@ -35,10 +42,36 @@ pub enum KernelReadOperation {
         serial: u64,
     },
 }
+#[cfg(windows)]
+impl KernelReadOperation {
+    /// Keep lock holds and the work between base demands bounded.
+    /// The adapter walks longer names with ordinary component visits.
+    pub fn inspect(path: &layerfs_content::filesystem::LogicalPath, acquire: bool) -> Option<Self> {
+        if path.is_root()
+            || path.components().take(KernelMount::PATH_WINDOW + 1).count()
+                > KernelMount::PATH_WINDOW
+        {
+            return None;
+        }
+        let names = path
+            .components()
+            .map(|name| PathName::from_bytes(name).expect("checked logical path"))
+            .collect();
+        Some(Self::Inspect { names, acquire })
+    }
+}
+
 #[derive(Debug)]
 pub enum KernelReadDecision {
     Needs(Vec<Need>),
     Value(Decided),
+    /// A Windows path decision carries its own lookup candidates.
+    /// Only a successful observation transfers the complete list.
+    #[cfg(windows)]
+    Path {
+        leaf: Decided,
+        lookups: Vec<u64>,
+    },
     /// The engine lookup owner ID from a finished leaf reacquisition.
     Reacquired(u64),
     /// A refusal and, when the refusing job read it, the directory that job
@@ -102,6 +135,10 @@ pub(crate) fn decide_read(
     protected: u64,
 ) -> OverlayResult<KernelDecision<KernelReadDecision>> {
     let wanted = match *operation {
+        #[cfg(windows)]
+        KernelReadOperation::Inspect { .. } => {
+            return Err(OverlayError::Invalid("nested kernel path"))
+        }
         KernelReadOperation::Lookup { parent, .. } => parent,
         KernelReadOperation::ReacquireLeaf { serial }
         | KernelReadOperation::Getattr { serial }
@@ -157,6 +194,10 @@ fn decide(
     refused: &mut Option<Inode>,
 ) -> WorkspaceResult<Option<Decided>> {
     match operation {
+        #[cfg(windows)]
+        KernelReadOperation::Inspect { .. } => {
+            Err(ContentError::InvalidRecord("nested kernel path").into())
+        }
         KernelReadOperation::ReacquireLeaf { .. } => {
             Err(ContentError::InvalidRecord("leaf lookup in ordinary read decision").into())
         }

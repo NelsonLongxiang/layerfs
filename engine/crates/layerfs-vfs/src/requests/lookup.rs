@@ -135,6 +135,14 @@ impl KernelRead {
             Err(reason) => return Err(ReadFailure::new(reason, custody)),
         };
         let value = match &original.decision {
+            #[cfg(windows)]
+            Some(KernelReadDecision::Path { leaf, .. }) => Ok(KernelReadValue {
+                stat: leaf.inode.clone().into(),
+                parent: leaf.parent.clone().map(Into::into),
+                file: None,
+                directory: None,
+                original,
+            }),
             Some(KernelReadDecision::Value(decided)) => Ok(KernelReadValue {
                 stat: decided.inode.clone().into(),
                 parent: decided.parent.clone().map(Into::into),
@@ -255,6 +263,11 @@ impl Custody {
             let receipt = receipt?;
             let original = receipt.get().clone();
             let needs = match (&original.result, &original.decision) {
+                #[cfg(windows)]
+                (Ok(()), Some(KernelReadDecision::Path { .. })) => {
+                    self.receipt = Some(receipt);
+                    return Ok(original);
+                }
                 (Ok(()), Some(KernelReadDecision::Value(_))) => {
                     self.receipt = Some(receipt);
                     return Ok(original);

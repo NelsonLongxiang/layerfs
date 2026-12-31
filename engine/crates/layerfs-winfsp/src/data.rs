@@ -75,13 +75,13 @@ impl ReadError {
 }
 
 /// Read one engine window. A successful empty window alone means no bytes.
-pub fn data(
+fn window(
     context: &Context,
     serial: u64,
     handle: u64,
     offset: u64,
     length: u32,
-) -> Result<Vec<u8>, ReadError> {
+) -> Result<KernelData, ReadError> {
     if length as usize > layerfs_overlay::READ_WINDOW
         || offset.checked_add(u64::from(length)).is_none()
     {
@@ -112,7 +112,7 @@ pub fn data(
                     "engine returned more than the requested window",
                 ));
             }
-            Ok(data.bytes().to_vec())
+            Ok(data)
         }
         Err(refusal) => Err(ReadError::Refused(refusal)),
     }
@@ -134,16 +134,17 @@ pub(crate) fn read_windows(
     let mut copied = 0;
     while copied < length {
         let wanted = (length - copied).min(layerfs_overlay::READ_WINDOW);
-        let window = data(
+        let window = window(
             context,
             serial,
             handle,
             offset + copied as u64,
             wanted as u32,
         )?;
-        let count = window.len();
+        // The visit owns the bytes until the foreign buffer has its copy.
+        let count = window.bytes().len();
         if count != 0 {
-            copy(copied, &window);
+            copy(copied, window.bytes());
         }
         copied += count;
         if count < wanted {

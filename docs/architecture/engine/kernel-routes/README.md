@@ -196,20 +196,42 @@ Only control requests cross the per-disk connection.
   and write admission are independent of the declared value.
 * [Open](../../../../engine/crates/layerfs-winfsp/src/opening.rs) takes
   one live lookup per path component. Each lookup checks its parent.
-  Only a root path needs a separate root attribute visit. A regular file
-  opened solely for metadata or deletion retains the exact lookup chain
-  and the admission visit until Close. It needs no data descriptor and
-  cannot read or write data. Each later attribute query reads the held
-  inode again. The driver metadata timeout stays zero. Directory, data
-  and execute opens still acquire their original descriptors.
+  The Windows [path visit](../../../../engine/crates/layerfs-overlay/src/kernel/visit.rs)
+  decides up to eight components over the same rows. A successful Open
+  takes the entire chain in order in the deciding job. A security query
+  by name takes no lookup reference. A refusal or a need for base facts
+  publishes no part of the chain. Base I/O still runs outside the owner.
+  Longer paths use ordinary component visits. A root path uses Getattr.
+  A regular file opened solely for metadata or deletion keeps the exact
+  chain and the admission visit until Close. It cannot read or write
+  data. Directory, data and execute opens require real descriptors.
+* On the [private disk](../../../../engine/crates/layerfs-daemon/src/workspace/windows.rs)
+  only the callbacks change the view and publication requires quiet
+  admission. A [handle](../../../../engine/crates/layerfs-winfsp/src/handles.rs)
+  can answer GetFileInfo from its Open after checking mount identity,
+  the fence and request admission. Its disk generation must still match
+  with no writer in progress. Every mutation advances that generation
+  before the engine call and counts as in progress until completion.
+  The guard covers aliases and changes through earlier opens. Created
+  handles, overlapping mutations, poisoned counters, exhausted generations
+  and other hosts require a fresh Getattr. No name or miss is cached.
+* Driver file information expires immediately on every writable disk.
+  Only the private read-only disk, pinned to a single snapshot for its
+  lifetime, permits one second of file information reuse. The security,
+  directory reply, volume, stream and extended attribute timeouts remain
+  zero. Each [read](../../../../engine/crates/layerfs-winfsp/src/data.rs)
+  copies directly from the owned engine window into the driver buffer.
 * The [deciding visit](../../../../engine/crates/layerfs-vfs/src/operations/kernel/visit.rs)
   checks the open source and any replacement against the same rows as the
   mutation. A pending deletion checks only. Delete Cleanup guards the
   identity again. Close releases any data or directory descriptor and
   every lookup reference, including on metadata-only handles.
-* A program such as Git can close a read handle before unmapping its
-  last view. During Commit or unmount the [reader list](../../../../engine/crates/layerfs-winfsp/src/mapped_reads.rs)
-  covers data readers between Cleanup and Close. Once per pending name,
+* The driver can skip Cleanup for an unmodified handle. Delete and
+  modification callbacks keep their original responsibilities. A program
+  such as Git can close a read handle before unmapping its last view.
+  The [reader list](../../../../engine/crates/layerfs-winfsp/src/mapped_reads.rs)
+  tracks read-only data readers from Open to Close. Once per pending
+  name during Commit or unmount,
   the service can open existing file attributes on its original WinFsp
   volume and immediately drop the handle. This gives the driver a final
   cache cleanup after the view disappears. No file data is read, no
@@ -248,7 +270,10 @@ cargo test --locked -p layerfs-winfsp -p layerfs-service --features layerfs-serv
 run one at a time under a process-tree deadline of at most 120 seconds.
 The `attributes::live_attributes` case holds metadata and directory
 handles through changes, checks delete on final Cleanup, and reopens
-the committed tree on another disk.
+the committed tree on another disk. The same
+[test module](../../../../engine/crates/layerfs-service/tests/winfsp_native/live_attributes.rs)
+covers reads across window boundaries, EOF, changes from two existing
+writers, short and long paths, and simultaneous old and new snapshots.
 Run each staged test executable with `--test-threads=1`. For native cases add
 `--ignored --exact <name> --nocapture`. Stage the service beside the native
 test. The `ordinary_path` test also needs the adjacent `winfsp-shell.exe`,

@@ -95,6 +95,7 @@ fn mutate<T>(
         open: None,
         now: write_op::time(SystemTime::now()).ok_or(STATUS_IO_DEVICE_ERROR)?,
     };
+    let _change = context.view.changing();
     let mutation =
         KernelMutation::perform(services, request).map_err(|error| failure(context, error))?;
     let reply = match mutation.value() {
