@@ -17,6 +17,33 @@ pub struct Context {
     pub(crate) admission: crate::admission::Admission,
     dispatcher: AtomicU8,
     writable: bool,
+    watch: Option<Watch>,
+}
+
+/// Called only before a potentially dirty open or name mutation and
+/// while publishing at the idle gate. No callback on the data path.
+pub type Notify = fn(bool) -> std::io::Result<()>;
+struct Watch {
+    changed: std::sync::atomic::AtomicBool,
+    send: Mutex<Option<Notify>>,
+}
+impl Watch {
+    fn change(&self, next: bool) -> Result<(), ()> {
+        if self.changed.load(Ordering::Acquire) == next {
+            return Ok(());
+        }
+        let mut slot = self.send.lock().map_err(|_| ())?;
+        if self.changed.load(Ordering::Acquire) == next {
+            return Ok(());
+        }
+        let send = slot.ok_or(())?;
+        if send(next).is_err() {
+            *slot = None;
+            return Err(());
+        }
+        self.changed.store(next, Ordering::Release);
+        Ok(())
+    }
 }
 
 pub(crate) struct Retained {
@@ -53,6 +80,14 @@ pub struct UnmountCheck<'a> {
     pause: crate::admission::Pause<'a>,
 }
 impl UnmountCheck<'_> {
+    /// Only a confirmed install with admission still paused can rearm.
+    pub fn published(&self) -> Result<(), DrainError> {
+        if let Some(w) = &self.context.watch {
+            w.change(false).map_err(|_| DrainError::Retained)?;
+        }
+        Ok(())
+    }
+
     pub fn seal(self) -> Result<(), DrainError> {
         self.context.retained.check_clear()?;
         if !self.context.serving() {
@@ -79,6 +114,7 @@ impl Context {
             admission: Default::default(),
             dispatcher: AtomicU8::new(0),
             writable: false,
+            watch: None,
         }
     }
 
@@ -93,6 +129,24 @@ impl Context {
             ..Self::new(services, fence, mount)
         }
     }
+    /// Install the private owner notification before admitting any callback.
+    pub fn watch(mut self, send: Notify) -> Self {
+        self.watch = Some(Watch {
+            changed: false.into(),
+            send: Mutex::new(Some(send)),
+        });
+        self
+    }
+    /// The descriptor can be dirtied by a mapping before its first Write.
+    /// Hold the active visit until the owner has evidence of that risk.
+    pub(crate) fn before_change(&self) -> Result<(), crate::ffi::NTSTATUS> {
+        if let Some(w) = &self.watch {
+            w.change(true)
+                .map_err(|_| crate::ffi::STATUS_IO_DEVICE_ERROR)?;
+        }
+        Ok(())
+    }
+
     pub fn writable(&self) -> bool {
         self.writable
     }

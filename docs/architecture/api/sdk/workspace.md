@@ -20,13 +20,22 @@ describe the Unix table.
 | Call | Windows contract |
 | --- | --- |
 | `mount(project, branch, {host: true, writable?})` | A task Branch gets one drive. Returns `workspace` as `host:<id>`, `path` as a drive root, the base `commit` and `read_only`. Omit `writable` for a read-only disk. |
-| `status(workspace)` | Ask that service for its live binding. `detail` includes `pid`, `root` and Branch. |
+| `status(workspace)` | Ask that service for its live binding. `detail` includes `pid`, `controller_pid`, `recovered`, `root` and Branch. |
 | `commit(workspace, {message?, attempt?})` | Publish once. The optional 32-digit hexadecimal attempt supports `commit.get` after a lost answer. An unchanged disk returns its existing head or base Layer. |
 | `unmount(workspace)` | Terminal release discards unpublished edits. Only a confirmed release answers `unmounted`. |
 
 Close open files and mappings before Commit or unmount. `Busy` retains
 the disk. Both front ends can use the returned Workspace under the same
 Windows account and root. Do not put a drive path in the Workspace field.
+
+For Windows `mount` and `status`, `detail` identifies the active dispatcher
+with `pid` and the original controller with `controller_pid`. After a
+[clean replacement](../../engine/kernel-routes/README.md#native-windows-via-winfsp)
+the two PIDs coincide and `recovered` is true. The drive can briefly
+disappear. Reopen files by path. No existing file handle survives. A
+possible write since the last confirmed Commit blocks takeover, even if a
+writable handle closed without writing. An unavailable Workspace requires
+an explicit decision about the retained files and the last confirmed Commit.
 
 ## Calls
 

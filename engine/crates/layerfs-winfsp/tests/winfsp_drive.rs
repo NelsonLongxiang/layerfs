@@ -70,4 +70,37 @@ fn simultaneous_local_claims_never_publish_or_share_a_device() {
         second.letter().check_unmapped().unwrap();
     }
     first.letter().check_unmapped().unwrap();
+    assert_eq!(
+        DriveClaim::original(first.letter()).unwrap_err().kind(),
+        ErrorKind::AddrInUse
+    );
+}
+
+#[test]
+fn restore_rejects_invalid_or_already_claimed_names() {
+    use layerfs_winfsp::drive::DriveClaim;
+    for letter in [0, b'A', b'B', b'z', b'[', 255] {
+        assert_eq!(
+            DriveLetter::original(letter).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    for letter in b'C'..=b'Z' {
+        assert_eq!(
+            DriveLetter::original(letter).unwrap().point(),
+            format!("{}:", char::from(letter))
+        );
+    }
+    let mask = layerfs_winfsp::logical_drives();
+    assert_ne!(mask, 0);
+    for n in b'C'..=b'Z' {
+        if mask & (1 << (n - b'A')) != 0 {
+            assert_eq!(
+                DriveClaim::original(DriveLetter::original(n).unwrap())
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::AddrInUse
+            );
+        }
+    }
 }

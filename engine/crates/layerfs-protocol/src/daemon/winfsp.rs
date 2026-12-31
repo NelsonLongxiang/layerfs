@@ -16,8 +16,10 @@ use layerfs_history::{
 use std::io::{self, Read, Write};
 
 type Result<T> = std::result::Result<T, ControlError>;
-const REQUEST: &[u8] = b"LFWQ\x01";
-const RESPONSE: &[u8] = b"LFWR\x01";
+/// One complete record on either private disk pipe or the public channel.
+pub const MAX_RECORD: usize = crate::wire::LIMIT;
+const REQUEST: &[u8] = b"LFWQ\x02";
+const RESPONSE: &[u8] = b"LFWR\x02";
 
 /// Private service bootstrap, sent only on a dedicated pipe before admitting a mount.
 pub struct Setup {
@@ -169,6 +171,17 @@ fn checked<'a>(bytes: &'a [u8], magic: &[u8], id: WorkspaceId) -> Result<Reader<
 pub enum Answer {
     /// Drive letter and exact Workspace base.
     Ready(u8, Box<BranchSnapshot>),
+    /// Published status. Only the supervisor can identify the disk process.
+    Attached {
+        /// The original drive letter.
+        letter: u8,
+        /// The current installed snapshot.
+        base: Box<BranchSnapshot>,
+        /// Actual owner of the WinFsp dispatcher, never a kill capability.
+        pid: u32,
+        /// A fresh disk bound to the same committed state after a confirmed exit.
+        recovered: bool,
+    },
     /// Original result with the base Layer for an unchanged fresh fork.
     Saved(CommitOutcome, LayerId),
     /// The kernel drive and both overlay files have been released.
@@ -207,6 +220,21 @@ impl Answer {
             Self::Conflict => out.byte(6)?,
             Self::Unknown => out.byte(7)?,
             Self::Failed => out.byte(8)?,
+            Self::Attached {
+                letter,
+                base,
+                pid,
+                recovered,
+            } => {
+                if *pid == 0 || !(b'C'..=b'Z').contains(letter) {
+                    return Err(ControlError("disk owner"));
+                }
+                out.byte(9)?;
+                out.byte(*letter)?;
+                out.put(&pid.to_be_bytes())?;
+                out.byte(u8::from(*recovered))?;
+                put_binding(&mut out, base)?;
+            }
         }
         Ok(out.0)
     }
@@ -232,6 +260,21 @@ impl Answer {
             6 => Self::Conflict,
             7 => Self::Unknown,
             8 => Self::Failed,
+            9 => {
+                let letter = input.byte()?;
+                let pid = u32::from_be_bytes(input.array()?);
+                if pid == 0 || !(b'C'..=b'Z').contains(&letter) {
+                    return Err(ControlError("disk owner"));
+                }
+                let recovered = boolean(&mut input)?;
+                let base = Box::new(binding(&mut input)?);
+                Self::Attached {
+                    letter,
+                    pid,
+                    recovered,
+                    base,
+                }
+            }
             _ => return Err(ControlError("disk result")),
         };
         input.finish()?;

@@ -20,6 +20,8 @@ const FORM: Form = Form::of(
         "branch",
         "id",
         "pid",
+        "controller_pid",
+        "recovered",
         "root",
     ],
 );

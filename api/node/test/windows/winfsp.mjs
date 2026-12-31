@@ -1,20 +1,25 @@
 // Run on an isolated private NTFS directory with the staged Windows package.
 // Every CLI call is a new process. Every SDK call enters the real native addon.
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
+const recoveryPlans = [
+  "recover","readonly_recovery","lower","again","dirty","dirty_queued",
+  "changed_branch","lost_guard","open_writer","dirty_name","occupied","unchanged_recovery",
+];
 const plan = process.argv[2];
 const dir = process.env.LAYERFS_TEST_NTFS_ROOT;
 assert.equal(process.platform, "win32");
 assert.ok(dir && isAbsolute(dir));
-assert.ok(["cli", "sdk", "mixed", "busy", "missing", "parallel", "handoff", "defaults", "missing_sdk"].includes(plan));
+assert.ok([...recoveryPlans,"simultaneous","cli", "sdk", "mixed", "busy", "missing", "parallel", "handoff", "defaults", "missing_sdk"].includes(plan));
 assert.equal(readdirSync(dir).length, 0);
 const root = join(dir, "layer-root");
 mkdirSync(root);
@@ -123,7 +128,7 @@ const closed = async (who, disk) => {
   for (let i=0;i<100;i++) {
     let ended=false;
     try { process.kill(disk.pid, 0); } catch(e) { if(e.code!=="ESRCH")throw e;ended=true; }
-    if(ended) { event("closed",{pid:disk.pid,drive:disk.path,overlays:0});return; }
+    if(ended && (disk.controller_pid === undefined || gone(disk.controller_pid))) { event("closed",{pid:disk.pid,drive:disk.path,overlays:0});return; }
     await sleep(25);
   }
   assert.fail("service remained after release");
@@ -136,6 +141,170 @@ async function expect(code, fn) {
   });
 }
 
+// Fault injection only for a just-created private service in this test installation.
+// Keep the verified process handle through termination and exit observation.
+function endService(pid, after, service) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const verify = [
+    "$ErrorActionPreference='Stop'",
+    "$p = [Diagnostics.Process]::GetProcessById([int]$env:TEST_FSP_PID)",
+    "$null = $p.Handle",
+    "if ($p.HasExited -or $p.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'session' }",
+    "if ($p.MainModule.FileName -ne $env:TEST_FSP_IMAGE -or $p.ProcessName -ne 'layerfs-service') { throw 'image' }",
+    "if ($p.StartTime.ToUniversalTime() -lt [DateTimeOffset]::FromUnixTimeMilliseconds([long]$env:TEST_FSP_SINCE).UtcDateTime) { throw 'start' }",
+    "$p.Kill()",
+    "if (!$p.WaitForExit(5000)) { throw 'not terminated' }",
+    "Write-Output $p.Id",
+  ].join("\n");
+  const serviceExe = join(service,"layerfs-service.exe");
+  const r = spawnSync(join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe"),
+    ["-NoLogo","-NoProfile","-NonInteractive","-Command",verify], {
+      encoding:"utf8", timeout:9500, windowsHide:true,
+      env:{...process.env,TEST_FSP_PID:String(pid),TEST_FSP_IMAGE:serviceExe,TEST_FSP_SINCE:String(after)},
+    });
+  if (r.error) throw r.error;
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(Number(r.stdout.trim()), pid);
+  event("terminated",{pid});
+}
+
+// Observe only physical readiness or confirmed process exit, never repeat
+// a failed LayerFS operation. All test processes share the outer job deadline.
+async function readyWhen(observe, what) {
+  for (let i = 0; i < 320; i++) {
+    if (observe()) return;
+    await sleep(25);
+  }
+  assert.fail(what);
+}
+
+function gone(pid) {
+  try { process.kill(pid, 0); } catch (e) {
+    if (e.code !== "ESRCH") throw e;
+    return true;
+  }
+  return false;
+}
+
+async function recovery() {
+  const bin = dirname(cliPath);
+  const since = Date.now();
+  // The letter test makes a higher letter available before the loss.
+  const higher = plan === "lower" ? await mount("sdk",false) : null;
+  const disk = await mount("cli", !["readonly_recovery","lower"].includes(plan));
+  const old = active(disk.workspace);
+  const files = () => assert.deepEqual(readdirSync(old).sort(), ["1.sqlite","2.sqlite"]);
+  const next = join(dirname(old), "recovered");
+  const target = join(disk.path,"existing.txt");
+  assert.deepEqual(readFileSync(target), original);
+  assert.equal(disk.recovered, false);
+  const guard = disk.controller_pid;
+  assert.ok(guard > 0 && guard !== disk.pid);
+  if (higher) {
+    assert.ok(higher.path > disk.path);
+    await closed("sdk", higher);
+  }
+  let last = disk.commit;
+  let expected = original;
+  if (["recover","dirty","dirty_queued","again"].includes(plan)) {
+    writeFileSync(target,changed);
+    const saved = await run("sdk","workspace.commit",[disk.workspace],{message:"before fault"});
+    assert.equal(saved.outcome, "committed");
+    last = saved.commit;
+    expected = changed;
+  }
+  if (plan === "dirty" || plan === "dirty_queued") {
+    writeFileSync(target,"uncommitted");
+    if (plan === "dirty") assert.equal((await run("sdk","workspace.status",[disk.workspace])).commit,last);
+  }
+  if (plan === "changed_branch") {
+    const separate = await mount("sdk",true);
+    assert.notEqual(disk.path,separate.path);
+    writeFileSync(join(separate.path,"existing.txt"),changed);
+    const moved = await run("sdk","workspace.commit",[separate.workspace],{message:"other owner"});
+    assert.notEqual(moved.commit,disk.commit);
+    await closed("cli",separate);
+    assert.deepEqual(readFileSync(target),original);
+    last = moved.commit;
+    expected = changed;
+  }
+  if (plan === "dirty_name") {
+    const moved = join(disk.path,"moved.txt");
+    renameSync(target,moved);
+    assert.deepEqual(readFileSync(moved),original);
+    assert(!existsSync(target));
+  }
+  if (plan === "occupied") {
+    mkdirSync(next);
+    writeFileSync(join(next,"foreign"),"keep",{flag:"wx"});
+  }
+  if (plan === "unchanged_recovery") {
+    closeSync(openSync(target,"r+"));
+    const noEdit = await run("cli","workspace.commit",[disk.workspace]);
+    assert.equal(noEdit.outcome,"unchanged");
+    assert.equal(noEdit.commit,last);
+  }
+  const held = plan === "open_writer" ? openSync(target,"r+") : undefined;
+  endService(plan === "lost_guard" ? guard : disk.pid, since, bin);
+  if (held !== undefined) closeSync(held);
+  if (["dirty","dirty_queued","changed_branch","lost_guard","open_writer","dirty_name","occupied"].includes(plan)) {
+    await readyWhen(() => gone(guard) && gone(disk.pid) && !existsSync(disk.path),"unsafe recovery or stale process");
+    files();
+    await expect("Unavailable",()=>run("sdk","workspace.status",[disk.workspace]));
+    if (plan === "occupied") {
+      assert.deepEqual(readdirSync(next),["foreign"]);
+      assert.equal(readFileSync(join(next,"foreign"),"utf8"),"keep");
+    }
+    event("retained",{path:disk.path,serviceAvailable:false,files:2});
+  } else {
+    // Ordinary file access must succeed without first asking the controller.
+    await readyWhen(() => existsSync(join(next,"1.sqlite")) && existsSync(target),"no autonomous recovery");
+    assert.deepEqual(readFileSync(target),expected);
+    event("direct_read",{path:disk.path,bytes:expected.length,sha256:hash(expected)});
+    const current = await run("sdk","workspace.status",[disk.workspace]);
+    assert.equal(current.workspace,disk.workspace);
+    assert.equal(current.path,disk.path);
+    assert.equal(current.pid,guard);
+    assert.equal(current.controller_pid,guard);
+    assert.equal(current.recovered,true);
+    assert.equal(current.read_only,disk.read_only);
+    assert.equal(current.commit,last);
+    assert.deepEqual(readdirSync(next).sort(),["1.sqlite","2.sqlite"]);
+    files();
+    if (plan === "again") {
+      endService(current.pid,since,bin);
+      await readyWhen(()=>!existsSync(disk.path) && gone(guard),"restart loop");
+      assert.deepEqual(readdirSync(next).sort(),["1.sqlite","2.sqlite"]);
+      await expect("Unavailable",()=>run("cli","workspace.status",[disk.workspace]));
+    } else {
+      if (disk.read_only) {
+        assert.throws(()=>writeFileSync(target,"rejected"),e=>["EACCES","EPERM","EROFS"].includes(e.code));
+        await expect("Unsupported",()=>run("cli","workspace.commit",[disk.workspace]));
+      } else {
+        expected = Buffer.concat([expected,Buffer.from("after recovery")]);
+        writeFileSync(target,expected);
+        const saved = await run("cli","workspace.commit",[disk.workspace],{message:"after fault"});
+        assert.equal(saved.parent,last);
+        last = saved.commit;
+      }
+      const answer = await run("cli","workspace.unmount",[disk.workspace]);
+      assert.equal(answer.unmounted,true);
+      await readyWhen(()=>gone(guard) && !existsSync(disk.path),"replacement did not close");
+      assert.deepEqual(readdirSync(next),[]);
+      files();
+    }
+  }
+  // A new, explicit mount must see the last known Commit, never an implicit
+  // save of the discarded dirty bytes. Prove this with a separate controller.
+  const fresh = await mount("sdk",false);
+  assert.notEqual(fresh.workspace,disk.workspace);
+  assert.equal(fresh.commit,last);
+  assert.deepEqual(readFileSync(join(fresh.path,"existing.txt")),expected);
+  await closed("cli",fresh);
+  assert.deepEqual(readFileSync(join(input,"existing.txt")),original);
+  event("verified",{commit:last,sha256:hash(expected),originalPid:disk.pid,controllerPid:guard,drive:disk.path});
+}
+
 const home = await run(owner, "home.init");
 const info = await run(owner, "home.get");
 assert.equal(info.state, "ready");
@@ -146,7 +315,37 @@ if (plan !== "defaults") assert.equal(store.profile, "normal");
 const init = await run(owner, "project.init", [project, input]);
 const fork = await run(owner, "branch.fork", [project, branch]);
 assert.equal(init.commit,fork.commit);
-if (plan === "missing" || plan === "missing_sdk") {
+async function simultaneous() {
+  const runFile = promisify(execFile);
+  const launched = await Promise.allSettled(Array.from({length: 4}, () => runFile(cliPath,
+    ["workspace","mount",project,branch,"--host","--detail","--json"], {
+      encoding:"utf8", windowsHide:true, timeout:22000, env: {
+        ...process.env, LAYERFS_ROOT:root, LAYERFS_CALLER:"winfsp-cli",
+      },
+    }).then(result => JSON.parse(result.stdout))));
+  const live = launched.filter(r => r.status === "fulfilled").map(r => r.value);
+  const failures = launched.filter(r => r.status === "rejected").map(r => r.reason.stderr);
+  event("simultaneous", { paths:live.map(r=>r.path), failures });
+  for (const key of ["workspace","path","pid","controller_pid"]) {
+    assert.equal(new Set(live.map(r=>r[key])).size,live.length);
+  }
+  for (const disk of live) {
+    assert.equal(disk.read_only,true);
+    assert.equal(disk.recovered,false);
+    assert.deepEqual(readFileSync(join(disk.path,"existing.txt")),original);
+    assert.equal((await run("sdk","workspace.status",[disk.workspace])).pid,disk.pid);
+    await closed("cli",disk);
+  }
+  assert.deepEqual(failures,[]);
+  assert.equal(live.length,4);
+  event("verified",{drives:live.length});
+}
+
+if (plan === "simultaneous") {
+  await simultaneous();
+} else if (recoveryPlans.includes(plan)) {
+  await recovery();
+} else if (plan === "missing" || plan === "missing_sdk") {
   await expect("Unavailable", () => mount(owner));
   assert(!existsSync(join(root, "windows-winfsp")));
 } else if (plan === "defaults") {

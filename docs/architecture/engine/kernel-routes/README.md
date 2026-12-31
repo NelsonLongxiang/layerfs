@@ -145,7 +145,7 @@ stable media.
 
 ### Native Windows via WinFsp
 
-This x64 MSVC route runs one owner per disk. The Windows
+This x64 MSVC route runs one dispatcher per live disk. The Windows
 [CLI and Node package](../../api/front-ends/README.md#windows-winfsp-preview)
 start the [authenticated owner](../../../../engine/crates/layerfs-service/src/listener.rs)
 from one trusted installation. The private test entry remains available.
@@ -153,11 +153,24 @@ Only control requests cross the per-disk connection.
 
 ```text
  Windows client -> drive -> WinFsp -> layerfs-winfsp -> VFS mount ports
-                                  |                       |
- CLI or Node -> control -> layerfs-service.exe             |
-                                  +-> daemon -> Workspace + Store
+                                                             |
+ CLI or Node -> controller -> disk owner -> daemon -> Workspace + Store
 ```
 
+* The [controller](../../../../engine/crates/layerfs-service/src/owner.rs)
+  reserves a free drive, starts the matching [disk child](../../../../engine/crates/layerfs-service/src/disk.rs)
+  and watches its original process handle. The child runs the dispatcher.
+  The data path stays inside that process. Before exposing the first
+  writable or deletable handle or changing a name, the adapter signals
+  possible edits through the private pipe. A confirmed Commit, including
+  an unchanged result, can clear that flag while admission is paused.
+* After a confirmed abnormal exit the controller can take over once. It
+  checks for queued changes, a complete stream, the original free letter,
+  a fresh directory and the exact confirmed Branch snapshot, including its
+  head and root. The replacement gets its own engine identity. The client
+  keeps its Workspace handle. Open file handles and unpublished bytes do
+  not transfer. An ambiguous mutation, occupied name, moved Branch or lost
+  controller stops recovery. The controller never replays a call.
 * [Entry](../../../../engine/crates/layerfs-service/src/foreground.rs)
   accepts `--winfsp-stdio <absolute Store path>` in a fresh private scratch
   directory. The controller provisions WinFsp and owns both anonymous pipes.
@@ -191,7 +204,7 @@ Only control requests cross the per-disk connection.
   uncertain files and outcomes. Never replay an unacknowledged operation.
 * The boundary covers single-user regular files and directories. Windows
   security descriptors, alternate data streams, reparse points, Unix links,
-  case folding, install/upgrade, automatic recovery and public distribution remain outside this route.
+  case folding, install/upgrade, dirty recovery and public distribution remain outside this route.
 
 Build with the official WinFsp x64 SDK import library directory in
 `WINFSP_LIB`. The test host needs the matching signed runtime on its DLL

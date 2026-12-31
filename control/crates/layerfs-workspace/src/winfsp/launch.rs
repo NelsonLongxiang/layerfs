@@ -71,7 +71,7 @@ impl Image {
         if DaemonBuild::commit_of(&identity).is_none() {
             return Err(missing());
         }
-        let stamp = format!("layerfs-winfsp-v2:{identity}");
+        let stamp = format!("layerfs-winfsp-v3:{identity}");
         let mut file = pin(&path)?;
         // A compatibility check, not a substitute for a trusted installation.
         let mut buffer = [0; 32768];

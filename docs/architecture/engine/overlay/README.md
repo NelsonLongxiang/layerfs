@@ -18,6 +18,9 @@ uses separate private NTFS slots for the Workspace and its template.
 [Removal](../../../../engine/crates/layerfs-os/src/windows_store/workspace.rs)
 checks the original identity and link count after close, requests deletion
 through the verified handle and confirms absence. Preserve unverified files.
+A disk process failure leaves its original `runtime` files in place. A
+confirmed clean replacement creates a new template and overlay in a fresh
+`recovered` sibling. Only its own files can retire on verified close.
 
 ## Picture
 

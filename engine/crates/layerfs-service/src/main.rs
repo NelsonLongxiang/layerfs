@@ -4,15 +4,25 @@
 use std::process::ExitCode;
 
 #[cfg(windows)]
+mod disk;
+#[cfg(windows)]
 mod foreground;
 #[cfg(windows)]
 mod listener;
+#[cfg(windows)]
+mod owner;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+mod slot;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
     let mode = std::env::args_os().nth(1);
     let result = if mode.as_deref() == Some(std::ffi::OsStr::new("--winfsp-control")) {
         listener::run()
+    } else if mode.as_deref() == Some(std::ffi::OsStr::new("--winfsp-disk")) {
+        disk::run()
     } else {
         foreground::run()
     };

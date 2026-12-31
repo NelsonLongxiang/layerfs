@@ -12,9 +12,9 @@ use layerfs_overlay::ProfileConfig;
 use layerfs_persistence::{PersistenceConfig, SqlitePersistenceProfile};
 use layerfs_vfs::ports::mount::Fence;
 use layerfs_winfsp::{
-    drive::DriveClaim,
+    drive::{DriveClaim, DriveLetter},
     mount::{self, StartFailure},
-    services::{Context, DrainError},
+    services::{Context, DrainError, Notify},
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -29,7 +29,7 @@ pub enum Failure {
 use Failure::Failed;
 
 /// Build companion marker checked before launch and again on the setup pipe.
-pub const BUILD: &str = concat!("layerfs-winfsp-v2:", env!("LAYERFS_DAEMON_BUILD_IDENTITY"));
+pub const BUILD: &str = concat!("layerfs-winfsp-v3:", env!("LAYERFS_DAEMON_BUILD_IDENTITY"));
 
 /// This is an explicit operation. Close, Flush and disconnect cannot publish.
 pub enum Publication {
@@ -54,6 +54,49 @@ fn stopped(err: DrainError) -> Failure {
     }
 }
 
+/// A new supervised disk and a replacement are different engine incarnations.
+/// Only the latter must match an already confirmed Branch and DOS name.
+pub enum Start<'a> {
+    Initial(WorkspaceId),
+    Supervised(WorkspaceId, Notify, u8),
+    Restore(u8, &'a BranchSnapshot),
+}
+
+fn fresh() -> Result<WorkspaceId, Failure> {
+    let mut nonce = [0; 32];
+    layerfs_os::random::fill(&mut nonce).map_err(|_| Failed("Workspace identity"))?;
+    WorkspaceId::from_authority(nonce).map_err(|_| Failed("Workspace ID"))
+}
+
+/// Enumerate free names for interprocess admission from one drive mask.
+/// The kernel still checks the one reserved name on the actual disk.
+pub fn candidates() -> std::io::Result<impl Iterator<Item = u8>> {
+    let mask = layerfs_winfsp::logical_drives();
+    if mask == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((b'C'..=b'Z')
+        .rev()
+        .filter(move |c| mask & (1 << (*c - b'A')) == 0))
+}
+
+fn original(letter: u8) -> Result<DriveClaim, Failure> {
+    let original = DriveLetter::original(letter).map_err(|_| Failed("original letter"))?;
+    // Wait only for Windows to finish removing the dead process's name.
+    // Never detach a drive or attempt an alternate name.
+    layerfs_os::process::wait(
+        std::time::Instant::now() + Duration::from_secs(2),
+        Duration::from_millis(10),
+        || match original.check_unmapped() {
+            Ok(()) => Ok(Some(())),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(None),
+            Err(_) => Err(Failed("probe original drive")),
+        },
+    )?
+    .ok_or(Failed("original drive occupied"))?;
+    DriveClaim::original(original).map_err(|_| Failed("drive claim"))
+}
+
 impl Disk {
     /// Only a private local Store and a fresh, separate, private directory.
     /// The caller sends existing binding material over its own pipe.
@@ -65,9 +108,7 @@ impl Disk {
         branch: BranchId,
         writable: bool,
     ) -> Result<Self, Failure> {
-        let mut nonce = [0; 32];
-        layerfs_os::random::fill(&mut nonce).map_err(|_| Failed("Workspace identity"))?;
-        let workspace = WorkspaceId::from_authority(nonce).map_err(|_| Failed("Workspace ID"))?;
+        let workspace = fresh()?;
         Self::mount_identified(store, scratch, binding, cursor, branch, writable, workspace)
     }
 
@@ -81,8 +122,42 @@ impl Disk {
         writable: bool,
         workspace: WorkspaceId,
     ) -> Result<Self, Failure> {
+        Self::attach(
+            store,
+            scratch,
+            binding,
+            cursor,
+            branch,
+            writable,
+            Start::Initial(workspace),
+        )
+    }
+
+    /// Attach one disk after admission. A restore never opens an old overlay.
+    pub fn attach(
+        store: &Path,
+        scratch: &Path,
+        binding: &[u8],
+        cursor: [u8; 32],
+        branch: BranchId,
+        writable: bool,
+        mode: Start<'_>,
+    ) -> Result<Self, Failure> {
         kernel_guard::check(store).map_err(|_| Failed("Store admission"))?;
-        let claim = DriveClaim::acquire().map_err(|_| Failed("drive claim"))?;
+        let (workspace, claim) = match mode {
+            Start::Supervised(id, _, letter) => {
+                let name = DriveLetter::original(letter).map_err(|_| Failed("reserved drive"))?;
+                (
+                    id,
+                    DriveClaim::original(name).map_err(|_| Failed("reserved drive claim"))?,
+                )
+            }
+            Start::Initial(id) => (
+                id,
+                DriveClaim::acquire().map_err(|_| Failed("drive claim"))?,
+            ),
+            Start::Restore(letter, _) => (fresh()?, original(letter)?),
+        };
         let config = PersistenceConfig::sqlite(store.to_owned())
             .with_sqlite_profile(SqlitePersistenceProfile::Normal);
         let opened = open_store_observed(config, binding, cursor, 1, 64 * 1024, Default::default())
@@ -106,6 +181,13 @@ impl Disk {
             .bind(owner.client(), BindRequest { workspace, branch })
             .map_err(|_| Failed("bind Workspace"))?;
         let bound = Arc::new(binding.workspace);
+        if let Start::Restore(_, expected) = mode {
+            if bound.snapshot().map_err(|_| Failed("recovery binding"))? != *expected {
+                // No kernel request has been admitted to this fresh namespace.
+                Self::retire(bound, owner, template)?;
+                return Err(Failed("Branch changed"));
+            }
+        }
         let root = bound
             .operation()
             .map_err(|_| Failed("Workspace operation"))?
@@ -124,6 +206,10 @@ impl Disk {
             Context::new_writable(ports, Fence::default(), token)
         } else {
             Context::new(ports, Fence::default(), token)
+        };
+        let context = match mode {
+            Start::Supervised(_, notify, _) if writable => context.watch(notify),
+            _ => context,
         };
         let drive = match mount::start(&claim, context) {
             Ok(mounted) => mounted,
@@ -180,7 +266,7 @@ impl Disk {
         if !self.drive.context().writable() {
             return Err(Failed("readonly"));
         }
-        let _pause = self
+        let pause = self
             .drive
             .context()
             .prepare_unmount_within(Duration::from_secs(2))
@@ -200,7 +286,11 @@ impl Disk {
                     Failed("Commit")
                 }
             })?;
-        outcome.history.ok_or(Failure::Conflict)
+        let history = outcome.history.ok_or(Failure::Conflict)?;
+        // No new open can race the clean notification. The last captured
+        // Commit is not a checkpoint of any later or uncertain writes.
+        pause.published().map_err(|_| Failure::Unknown)?;
+        Ok(history)
     }
 
     /// Stop and verify the original dispatcher and letter before revocation.

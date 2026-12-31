@@ -93,3 +93,49 @@ fn caller_and_message_limits_are_checked_before_sending() {
         .encode(id(2))
         .is_err());
 }
+
+#[test]
+fn public_disk_requires_a_valid_owner_letter_and_generation() {
+    use layerfs_content::ObjectId;
+    use layerfs_history::{BranchRecord, BranchSnapshot, HistoryName, LayerId, LayerStackId};
+    let root = ObjectId::for_bytes(b"drive");
+    let mounted = |letter, pid, recovered| Answer::Attached {
+        letter,
+        pid,
+        recovered,
+        base: Box::new(BranchSnapshot {
+            branch: BranchRecord {
+                forked_from: None,
+                id: BranchId::from_authority([7; 16]),
+                stack: LayerStackId::from_authority([2; 16]),
+                name: HistoryName::new("task").unwrap(),
+                base_layer: LayerId::from_bytes([0x32; 33]).unwrap(),
+                head_commit: None,
+            },
+            head_root: None,
+            base_root: root,
+            effective_root: root,
+            scope: ObjectId::for_bytes(b"scope"),
+            profile: layerfs_content::filesystem::profile_id(),
+        }),
+    };
+    assert!(mounted(b'B', 1, false).encode(id(1)).is_err());
+    assert!(mounted(b'Z', 0, true).encode(id(1)).is_err());
+    for restored in [false, true] {
+        let receipt = mounted(b'Y', 9, restored);
+        let mut bytes = receipt.encode(id(1)).unwrap();
+        assert_eq!(Answer::decode(&bytes, id(1)).unwrap(), receipt);
+        assert!(Answer::decode(&bytes, id(2)).is_err());
+        for end in 0..bytes.len() {
+            assert!(Answer::decode(&bytes[..end], id(1)).is_err());
+        }
+        let offset = Answer::Closed.encode(id(1)).unwrap().len();
+        for (slot, invalid) in [(offset, b'y'), (offset + 4, 0), (offset + 5, 2)] {
+            let mut malformed = bytes.clone();
+            malformed[slot] = invalid;
+            assert!(Answer::decode(&malformed, id(1)).is_err());
+        }
+        bytes.push(0);
+        assert!(Answer::decode(&bytes, id(1)).is_err());
+    }
+}

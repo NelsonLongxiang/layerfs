@@ -97,6 +97,9 @@ fn guarded(
         open: None,
         now: write_op::time(SystemTime::now()).ok_or(STATUS_IO_DEVICE_ERROR)?,
     };
+    if !check_only {
+        context.before_change()?;
+    }
     let mutation = KernelMutation::perform(parent.services.clone(), request)
         .map_err(|error| write::failure(context, error))?;
     let reply = mutation.value().map(|_| ()).map_err(|reason| match reason {

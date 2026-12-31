@@ -24,6 +24,15 @@ validate the Workspace incarnation on requests and responses. A command,
 its reply and the connection each belong to one operation. The Unix control
 wire and version stay unchanged.
 
+Windows control protocol 2 distinguishes the private disk binding from an
+authenticated response with the disk PID and recovery flag. The v3 build
+stamp and versioned controller credential require a matching installation.
+The child receives a separate pipe with a single reserved drive letter,
+Store setup and no listener keys. Its [frame stream](../../../../engine/crates/layerfs-service/src/pipe.rs)
+orders change notifications and replies. An empty stream after confirmed
+exit is distinct from a partial frame. A missing decision for a Commit or
+unmount rules out automatic replacement.
+
 ## Picture
 
 ```text

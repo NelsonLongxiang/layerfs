@@ -229,10 +229,17 @@ The [Windows cases](../../../../api/node/test/windows/winfsp.mjs) use a fresh
 CLI and package in an ordinary user session under a process-tree deadline
 of at most 120 seconds. Copy the case file to the installation root before
 running `node winfsp.mjs defaults`. Other plans are `cli`, `sdk`, `mixed`,
-`handoff`, `busy` and `parallel`. The `missing` and `missing_sdk` plans
+`handoff`, `busy`, `parallel` and `simultaneous`. The last starts four
+independent clients together and needs four free letters.
+The fault plans `recover`, `readonly_recovery`, `unchanged_recovery`, `lower`,
+`dirty`, `dirty_queued`, `dirty_name`, `open_writer`, `changed_branch`,
+`occupied`, `lost_guard` and `again` stop only their newly launched, verified
+service processes. Expect retained files in the private test root. See
+[Windows status and file handles](../sdk/workspace.md#windows-winfsp-subset).
+The `missing` and `missing_sdk` plans
 require an isolated process with `ProgramFiles(x86)` pointing to a separate
 empty test directory. Leave the system environment and runtime unchanged. Only this manual preview is covered. Packaging for
-public release, Sandbox execution, crash recovery and multi-user isolation
+public release, Sandbox execution, recovery of unpublished edits and multi-user isolation
 are outside this step.
 
 ## Demonstration

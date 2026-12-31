@@ -118,6 +118,9 @@ pub(crate) fn create_open(
         open: (!directory).then_some(access.writable),
         now,
     };
+    if let Err(status) = context.before_change() {
+        return Err(release_parent(context, custody, status));
+    }
     let mutation = match KernelMutation::perform(custody.services.clone(), request) {
         Ok(m) => m,
         Err(error) => {

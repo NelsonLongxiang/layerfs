@@ -268,6 +268,13 @@ pub fn open(
     if let Err(cause) = attributes::file_info(&stat) {
         return Err(abort(context, custody, cause));
     }
+    if (access.writable || access.deletable) && context.before_change().is_err() {
+        return Err(abort(
+            context,
+            custody,
+            ReadError::Invalid("disk owner disconnected"),
+        ));
+    }
     let opened = if directory {
         opendir(context, &custody)
     } else {

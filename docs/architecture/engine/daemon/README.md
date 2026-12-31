@@ -16,7 +16,11 @@ The Workspace daemon process: it opens the global Store, owns every mounted Work
 On Windows x64 [layerfs-service](../kernel-routes/README.md#native-windows-via-winfsp)
 owns one disk until terminal release. The independent CLI and Node SDK use
 the [private Windows control route](../../control/README.md#windows-winfsp-control).
-The original foreground test pipes still select the same disk owner.
+The [controller](../../../../engine/crates/layerfs-service/src/owner.rs)
+keeps the Store pin, drive reservation and process handle. Its child owns
+the dispatcher. Only a confirmed, unexpected exit with a clean binding
+permits one replacement in the controller. The original foreground test
+pipes still select one unsupervised disk owner.
 The following sections describe the Unix daemon.
 
 ## Picture

@@ -21,6 +21,15 @@ impl DriveLetter {
             .ok_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "no free drive letter"))
     }
 
+    /// Reuse exactly the original letter, including when a higher one is free.
+    pub fn original(letter: u8) -> io::Result<Self> {
+        if (b'C'..=b'Z').contains(&letter) {
+            Ok(Self(letter))
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
+    }
+
     pub fn point(self) -> String {
         format!("{}:", char::from(self.0))
     }
@@ -69,6 +78,23 @@ impl DriveClaim {
             return Err(io::Error::last_os_error());
         }
         let letter = DriveLetter::from_snapshot(mask | CLAIMS.load(Ordering::Acquire))?;
+        Self::claim(letter)
+    }
+
+    /// The readiness check never reserves a name. Make one claim and
+    /// repeat the exact DOS alias check before SetMountPoint.
+    pub fn original(letter: DriveLetter) -> io::Result<Self> {
+        let mask = crate::logical_drives();
+        if mask == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if mask & letter.bit() != 0 {
+            return Err(io::ErrorKind::AddrInUse.into());
+        }
+        Self::claim(letter)
+    }
+
+    fn claim(letter: DriveLetter) -> io::Result<Self> {
         if CLAIMS.fetch_or(letter.bit(), Ordering::AcqRel) & letter.bit() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,

@@ -155,9 +155,18 @@ impl Client {
     }
 
     fn observe(&self, cmd: Command) -> Outcome {
-        let Answer::Ready(letter, base) = self.call(cmd)? else {
+        let Answer::Attached {
+            letter,
+            base,
+            pid,
+            recovered,
+        } = self.call(cmd)?
+        else {
             return Err(unknown());
         };
+        if recovered != (pid == self.pid) {
+            return Err(unknown());
+        }
         let branch = &base.branch;
         if branch.id != self.target || branch.name.as_str() != self.branch {
             return Err(unknown());
@@ -170,7 +179,9 @@ impl Client {
             ("workspace", Value::text(self.handle())),
             ("id", Value::text(hex(self.id.as_slice()))),
             ("path", Value::text(format!("{}:\\", char::from(letter)))),
-            ("pid", Value::Int(self.pid.into())),
+            ("pid", Value::Int(pid.into())),
+            ("controller_pid", Value::Int(self.pid.into())),
+            ("recovered", Value::Bool(recovered)),
             ("commit", Value::text(node)),
             ("root", Value::text(hex(base.effective_root.as_bytes()))),
             ("branch", Value::text(&self.branch)),

@@ -103,7 +103,7 @@ impl ControllerRecords {
             Directory::check(&path)
         }
         .map_err(private)?;
-        let scope = format!("winfsp-v1\0{}\0{id}\0", file.id);
+        let scope = format!("winfsp-v2\0{}\0{id}\0", file.id);
         Ok(Self {
             path,
             scope,

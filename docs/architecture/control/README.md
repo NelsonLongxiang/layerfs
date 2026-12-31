@@ -143,11 +143,20 @@ record purpose. Each subsequent command opens the original record, verifies
 the peer on a new connection and makes one request. The endpoint never
 carries file contents. Neither an old port nor a PID proves ownership.
 
-On normal close the driver, dispatcher and Workspace files are released.
+Each controller holds one [drive reservation](../../../engine/crates/layerfs-service/src/slot.rs)
+under `windows-winfsp`. Different processes in that root can start together.
+A sharing violation excludes that candidate before mounting. Empty guard
+files remain reusable. The OS drive name is checked again and a failed
+mount never selects another letter. Separate roots have no shared lock.
+The authenticated owner keeps the reservation through a single clean
+[takeover](../engine/kernel-routes/README.md#native-windows-via-winfsp).
+
+On normal close the dispatcher, drive and active Workspace files are released.
 The private directory and sealed launch receipt remain. A closed endpoint
 cannot supply another mount. A missing reply can leave a live disk.
-Keep the handle for status and the attempt for Commit lookup. There is no
-automatic cleanup or replay after a crash. This route exposes no machine
+Keep the handle for status and the attempt for Commit lookup. Only a
+confirmed clean disk can be replaced. A crash never authorizes deletion
+of old files or replay of an outstanding operation. This route exposes no machine
 worker, Sandbox or secondary filesystem backend.
 
 ## Extension points

@@ -14,6 +14,8 @@ const FORM: Form = Form::of(
         "project",
         "branch",
         "pid",
+        "controller_pid",
+        "recovered",
         "root",
         "outcome",
         "id",
