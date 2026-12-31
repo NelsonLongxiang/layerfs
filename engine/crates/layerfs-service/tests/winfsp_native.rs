@@ -2,6 +2,8 @@
 //! x64 host with WinFsp and a new private directory on local NTFS.
 #![cfg(windows)]
 
+#[path = "winfsp_native/live_attributes.rs"]
+mod attributes;
 #[path = "winfsp_native/git.rs"]
 mod git;
 #[path = "winfsp_native/guard.rs"]

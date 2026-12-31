@@ -1,5 +1,5 @@
 //! WinFsp callbacks for a host-selected read-only or writable Workspace.
-//! Each successful Open or Create transfers one descriptor to the driver's Close.
+//! Successful Open and Create callbacks transfer their custody to Close.
 use crate::ffi::*;
 use crate::services::Context;
 use std::os::raw::c_void;
@@ -84,7 +84,7 @@ pub unsafe extern "C" fn get_security_by_name(
     STATUS_SUCCESS
 }
 
-/// Opens a real inode and descriptor, with its owned lookup references.
+/// Opens a real inode with its lookup references and any required descriptor.
 ///
 /// # Safety
 /// The context and terminated name must remain valid through return.
@@ -217,6 +217,7 @@ pub unsafe extern "C" fn read(
     }
     let descriptor = match handle.descriptor() {
         crate::handles::Descriptor::File(id) => id,
+        crate::handles::Descriptor::Metadata => return STATUS_ACCESS_DENIED,
         crate::handles::Descriptor::Directory(_) => return STATUS_FILE_IS_A_DIRECTORY,
     };
     let result = crate::data::read_windows(

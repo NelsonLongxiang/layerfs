@@ -14,11 +14,15 @@ use std::{fmt, sync::Arc};
 pub enum Descriptor {
     File(u64),
     Directory(u64),
+    /// A live kernel lookup owns this regular file through Close. This
+    /// handle has no data rights and consumes no open-file descriptor.
+    Metadata,
 }
 impl Descriptor {
-    pub fn id(self) -> u64 {
+    pub fn id(self) -> Option<u64> {
         match self {
-            Self::File(id) | Self::Directory(id) => id,
+            Self::File(id) | Self::Directory(id) => Some(id),
+            Self::Metadata => None,
         }
     }
 }
@@ -98,6 +102,7 @@ impl Custody {
     pub fn release(&mut self) -> Result<(), ServiceError> {
         if let Some(descriptor) = self.descriptor {
             match descriptor {
+                Descriptor::Metadata => (),
                 Descriptor::File(id) => drop(block_on(self.services.close_file(
                     self.mount,
                     self.serial,
@@ -156,7 +161,7 @@ impl Handle {
             context.mount,
             request,
             self.serial(),
-            Some(self.descriptor().id()),
+            self.descriptor().id(),
             KernelReadOperation::Getattr {
                 serial: self.serial(),
             },

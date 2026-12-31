@@ -160,8 +160,18 @@ impl Disk {
         };
         let config = PersistenceConfig::sqlite(store.to_owned())
             .with_sqlite_profile(SqlitePersistenceProfile::Normal);
-        let opened = open_store_observed(config, binding, cursor, 1, 64 * 1024, Default::default())
-            .map_err(|_| Failed("open Store"))?;
+        // One local Workspace per drive. Use the Store service's bounded
+        // immutable cache so directory walks and ordinary reads have the
+        // same sibling and sequential read-ahead as local SDK calls.
+        let opened = open_store_observed(
+            config,
+            binding,
+            cursor,
+            1,
+            layerfs_store_service::SDK_CACHE_BYTES,
+            Default::default(),
+        )
+        .map_err(|_| Failed("open Store"))?;
         opened
             .prepare_mounts()
             .map_err(|_| Failed("prepare Store"))?;

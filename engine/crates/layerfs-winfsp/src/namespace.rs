@@ -145,7 +145,11 @@ pub(crate) fn rename(
     let to = opening::parse(to).map_err(|e| e.status())?;
     with_parent(context, &from, |source, name| {
         with_parent(context, &to, |destination, new_name| {
-            let approved = if replace && matches!(handle.descriptor(), Descriptor::File(_)) {
+            let approved = if replace
+                && matches!(
+                    handle.descriptor(),
+                    Descriptor::File(_) | Descriptor::Metadata
+                ) {
                 replacement(context, &to)?
             } else {
                 None
@@ -173,10 +177,12 @@ fn remove_name(
     with_parent(context, &path, |parent, name| {
         let operation = match handle.descriptor() {
             Descriptor::Directory(_) => remove::rmdir(parent.serial, name),
-            Descriptor::File(_) if handle.initial_stat().metadata.mode & 0o222 != 0 => {
+            Descriptor::Metadata | Descriptor::File(_)
+                if handle.initial_stat().metadata.mode & 0o222 != 0 =>
+            {
                 remove::unlink(parent.serial, name)
             }
-            Descriptor::File(_) => return Err(STATUS_ACCESS_DENIED),
+            Descriptor::Metadata | Descriptor::File(_) => return Err(STATUS_ACCESS_DENIED),
         };
         guarded(context, handle, parent, operation, None, check_only)
     })

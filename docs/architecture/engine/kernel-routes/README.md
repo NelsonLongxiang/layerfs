@@ -184,6 +184,9 @@ Only control requests cross the per-disk connection.
   admits its kernel mount, then starts one dispatcher on one checked free
   drive letter. `READY <pid> <drive> <head>` acknowledges startup. A missing
   head prints as `-`. A racing device claim fails without another attempt.
+  The disk uses the Store service's bounded immutable object cache
+  (SDK_CACHE_BYTES, currently 16 MiB). This admits demand-driven sibling
+  reads without scanning a directory or reading file data at mount.
 * [Adapter](../../../../engine/crates/layerfs-winfsp/src) forwards real opens,
   bounded reads and writes, EOF changes, create, rename and delete through
   the common ports. Names are case sensitive and case preserving. Directory
@@ -191,10 +194,19 @@ Only control requests cross the per-disk connection.
   inherited attributes with overlay rows. A reply publishes no numeric
   cookies. The disk declares 4 TiB as FUSE and NFS do. Physical capacity
   and write admission are independent of the declared value.
+* [Open](../../../../engine/crates/layerfs-winfsp/src/opening.rs) takes
+  one live lookup per path component. Each lookup checks its parent.
+  Only a root path needs a separate root attribute visit. A regular file
+  opened solely for metadata or deletion retains the exact lookup chain
+  and the admission visit until Close. It needs no data descriptor and
+  cannot read or write data. Each later attribute query reads the held
+  inode again. The driver metadata timeout stays zero. Directory, data
+  and execute opens still acquire their original descriptors.
 * The [deciding visit](../../../../engine/crates/layerfs-vfs/src/operations/kernel/visit.rs)
   checks the open source and any replacement against the same rows as the
   mutation. A pending deletion checks only. Delete Cleanup guards the
-  identity again. Close releases the descriptor and lookup references.
+  identity again. Close releases any data or directory descriptor and
+  every lookup reference, including on metadata-only handles.
 * A program such as Git can close a read handle before unmapping its
   last view. During Commit or unmount the [reader list](../../../../engine/crates/layerfs-winfsp/src/mapped_reads.rs)
   covers data readers between Cleanup and Close. Once per pending name,
@@ -234,6 +246,9 @@ cargo test --locked -p layerfs-winfsp -p layerfs-service --features layerfs-serv
 
 [Native cases](../../../../engine/crates/layerfs-service/tests/winfsp_native.rs)
 run one at a time under a process-tree deadline of at most 120 seconds.
+The `attributes::live_attributes` case holds metadata and directory
+handles through changes, checks delete on final Cleanup, and reopens
+the committed tree on another disk.
 Run each staged test executable with `--test-threads=1`. For native cases add
 `--ignored --exact <name> --nocapture`. Stage the service beside the native
 test. The `ordinary_path` test also needs the adjacent `winfsp-shell.exe`,

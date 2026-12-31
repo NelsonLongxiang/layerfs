@@ -163,24 +163,10 @@ pub(crate) fn walk(
         lookups: Vec::new(),
         _visit: visit_guard,
     };
-    let mut stat = match visit(
-        context,
-        &custody,
-        KernelReadOperation::Getattr {
-            serial: custody.serial,
-        },
-    ) {
-        Ok(value) => value.stat,
-        Err(cause) => return Err(abort(context, custody, cause)),
-    };
+    // Lookup checks the live parent and its type in the same owner visit
+    // that resolves the child. Only a root open needs a separate Getattr.
+    let mut stat = None;
     for name in path.components() {
-        if stat.kind != InodeKind::Directory {
-            return Err(abort(
-                context,
-                custody,
-                ReadError::Refused(Refusal::NotDirectory),
-            ));
-        }
         let name = PathName::from_bytes(name).expect("LogicalPath validated each component");
         match visit(
             context,
@@ -193,11 +179,24 @@ pub(crate) fn walk(
             Ok(value) => {
                 custody.serial = value.stat.serial;
                 custody.lookups.push(custody.serial);
-                stat = value.stat;
+                stat = Some(value.stat);
             }
             Err(cause) => return Err(abort(context, custody, cause)),
         }
     }
+    let stat = match stat {
+        Some(stat) => stat,
+        None => match visit(
+            context,
+            &custody,
+            KernelReadOperation::Getattr {
+                serial: custody.serial,
+            },
+        ) {
+            Ok(value) => value.stat,
+            Err(cause) => return Err(abort(context, custody, cause)),
+        },
+    };
     Ok((custody, stat))
 }
 
@@ -230,6 +229,10 @@ pub fn open(
     access: u32,
 ) -> Result<Handle, Arc<OpenFailure>> {
     let reads_data = access & 1 != 0;
+    // Only FILE_READ_EA, FILE_READ_ATTRIBUTES, DELETE, READ_CONTROL and
+    // SYNCHRONIZE. Execute, generic and unknown rights still need Open.
+    const METADATA: u32 = 0x8 | 0x80 | 0x1_0000 | 0x2_0000 | 0x10_0000;
+    let metadata_only = access & !METADATA == 0;
     let access = Access::checked(context, options, access)
         .map_err(|reason| OpenFailure::unowned(ReadError::Refused(reason)))?;
     let (mut custody, stat) = walk(context, &parse(path)?)?;
@@ -278,6 +281,8 @@ pub fn open(
     }
     let opened = if directory {
         opendir(context, &custody)
+    } else if metadata_only {
+        Ok((stat, Descriptor::Metadata))
     } else {
         visit(
             context,
@@ -300,8 +305,12 @@ pub fn open(
         Err(cause) => return Err(abort(context, custody, cause)),
     };
     custody.descriptor = Some(descriptor);
-    if let Err(cause) = attributes::file_info(&stat) {
-        return Err(abort(context, custody, cause));
+    if descriptor != Descriptor::Metadata {
+        // Open and Opendir returned a new observation. A metadata handle
+        // keeps the lookup stat already validated before the notification.
+        if let Err(cause) = attributes::file_info(&stat) {
+            return Err(abort(context, custody, cause));
+        }
     }
     Ok(Handle {
         read: (reads_data && !directory && !access.writable && !access.deletable)

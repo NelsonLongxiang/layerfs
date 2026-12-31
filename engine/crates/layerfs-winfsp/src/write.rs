@@ -56,8 +56,10 @@ fn writable(context: &Context, handle: &Handle, append: bool) -> Result<u64, NTS
     if !context.serving() {
         return Err(STATUS_CANCELLED);
     }
-    let Descriptor::File(id) = handle.descriptor() else {
-        return Err(STATUS_FILE_IS_A_DIRECTORY);
+    let id = match handle.descriptor() {
+        Descriptor::File(id) => id,
+        Descriptor::Directory(_) => return Err(STATUS_FILE_IS_A_DIRECTORY),
+        Descriptor::Metadata => return Err(STATUS_ACCESS_DENIED),
     };
     if !context.writable() || !handle.writable() || (handle.append_only() && !append) {
         return Err(STATUS_ACCESS_DENIED);
