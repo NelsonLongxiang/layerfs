@@ -13,6 +13,7 @@ pub mod drive;
 #[allow(unsafe_code)]
 pub mod ffi;
 mod handles;
+mod mapped_reads;
 #[allow(unsafe_code)]
 pub mod mount;
 mod named;

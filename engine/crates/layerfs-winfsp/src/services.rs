@@ -15,6 +15,8 @@ pub struct Context {
     pub mount: KernelMount,
     pub(crate) retained: Arc<Retained>,
     pub(crate) admission: crate::admission::Admission,
+    pub(crate) volume: Option<String>,
+    pub(crate) reads: Arc<crate::mapped_reads::Pending>,
     dispatcher: AtomicU8,
     writable: bool,
     watch: Option<Watch>,
@@ -112,6 +114,8 @@ impl Context {
             mount,
             retained,
             admission: Default::default(),
+            volume: None,
+            reads: Arc::default(),
             dispatcher: AtomicU8::new(0),
             writable: false,
             watch: None,
@@ -162,7 +166,8 @@ impl Context {
         if !self.serving() {
             return Err(DrainError::Stopped);
         }
-        let pause = self.admission.prepare(within)?;
+        let remaining = self.reads.drain(self.volume.as_deref(), within)?;
+        let pause = self.admission.prepare(remaining)?;
         self.retained.check_clear()?;
         Ok(UnmountCheck {
             context: self,

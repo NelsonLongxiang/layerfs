@@ -2,6 +2,8 @@
 //! x64 host with WinFsp and a new private directory on local NTFS.
 #![cfg(windows)]
 
+#[path = "winfsp_native/git.rs"]
+mod git;
 #[path = "winfsp_native/guard.rs"]
 mod guard;
 
@@ -39,6 +41,9 @@ fn random<const N: usize>() -> [u8; N] {
 
 impl Fixture {
     fn create(name: &str, files: usize) -> Self {
+        Self::with_files(name, files, |_| {})
+    }
+    fn with_files(name: &str, files: usize, prepare: impl FnOnce(&std::path::Path)) -> Self {
         let base = PathBuf::from(std::env::var_os("LAYERFS_TEST_NTFS_ROOT").unwrap());
         assert!(base.is_absolute());
         let root = base.join(name);
@@ -57,6 +62,7 @@ impl Fixture {
         for i in 0..files {
             fs::write(source.join(format!("nested/{i:04}.bin")), i.to_le_bytes()).unwrap();
         }
+        prepare(&source);
         let binding = random();
         let cursor = random();
         let branch = BranchId::from_authority(random());

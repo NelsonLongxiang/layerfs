@@ -116,7 +116,7 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
         .chain(std::iter::once(0))
         .collect();
     let interface = Box::new(interface);
-    let context = Box::new(context);
+    let mut context = Box::new(context);
     let mut raw: *mut ffi::FSP_FILE_SYSTEM = std::ptr::null_mut();
     let status = unsafe {
         ffi::FspFileSystemCreate(device.as_mut_ptr(), &params, interface.as_ref(), &mut raw)
@@ -127,6 +127,9 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
         )));
     }
     unsafe {
+        // SAFETY: successful creation initializes the fixed VolumeName
+        // array. Copy the name before handing off the immutable Context.
+        context.volume = crate::mapped_reads::volume(&(*raw).VolumeName);
         // The foreign runtime only passes this immutable address back.
         (*raw).UserContext = std::ptr::from_ref(context.as_ref()).cast_mut().cast();
     }

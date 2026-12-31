@@ -155,6 +155,7 @@ pub(crate) fn create_open(
     };
     Ok((
         Handle {
+            read: None,
             custody: Some(custody),
             stat,
             access,

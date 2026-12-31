@@ -477,16 +477,20 @@ pub unsafe extern "C" fn cleanup(
     flags: u32,
 ) {
     const FSP_CLEANUP_DELETE: u32 = 1;
-    if flags & FSP_CLEANUP_DELETE == 0 {
-        return;
-    }
     let Some(context) = (unsafe { context(fs) }) else {
         return;
     };
+    // SAFETY: Cleanup borrows the context handed to WinFsp until Close.
+    let handle = unsafe { file.cast::<crate::handles::Handle>().as_ref() };
+    if flags & FSP_CLEANUP_DELETE == 0 {
+        if let Some(read) = handle.and_then(|h| h.read.as_ref()) {
+            read.cleanup(&context.reads);
+        }
+        return;
+    }
     if !context.writable() {
         return;
     }
-    let handle = unsafe { file.cast::<crate::handles::Handle>().as_ref() };
     let result = handle.ok_or(STATUS_INVALID_PARAMETER).and_then(|handle| {
         // SAFETY: only a delete Cleanup supplies a terminated name.
         let path = unsafe { checked_path(name) }?;

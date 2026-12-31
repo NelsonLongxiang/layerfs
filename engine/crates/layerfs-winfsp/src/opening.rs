@@ -229,6 +229,7 @@ pub fn open(
     options: u32,
     access: u32,
 ) -> Result<Handle, Arc<OpenFailure>> {
+    let reads_data = access & 1 != 0;
     let access = Access::checked(context, options, access)
         .map_err(|reason| OpenFailure::unowned(ReadError::Refused(reason)))?;
     let (mut custody, stat) = walk(context, &parse(path)?)?;
@@ -303,6 +304,8 @@ pub fn open(
         return Err(abort(context, custody, cause));
     }
     Ok(Handle {
+        read: (reads_data && !directory && !access.writable && !access.deletable)
+            .then(|| crate::mapped_reads::Read::new(path)),
         custody: Some(custody),
         stat,
         access,

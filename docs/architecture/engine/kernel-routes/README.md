@@ -195,6 +195,15 @@ Only control requests cross the per-disk connection.
   checks the open source and any replacement against the same rows as the
   mutation. A pending deletion checks only. Delete Cleanup guards the
   identity again. Close releases the descriptor and lookup references.
+* A program such as Git can close a read handle before unmapping its
+  last view. During Commit or unmount the [reader list](../../../../engine/crates/layerfs-winfsp/src/mapped_reads.rs)
+  covers data readers between Cleanup and Close. Once per pending name,
+  the service can open existing file attributes on its original WinFsp
+  volume and immediately drop the handle. This gives the driver a final
+  cache cleanup after the view disappears. No file data is read, no
+  directory walk runs and no lock spans the open. The name never releases
+  a descriptor. A live mapping, writer or delayed Close still owns its
+  visit and can return Busy within the same admission budget.
 * On the private test pipes send one byte per operation. `C` explicitly commits a writable Workspace
   and returns `COMMITTED <id>`, `CURRENT <head>` or `CONFLICT`. A read-only
   disk answers `READONLY`. Commit and `U` (terminal unmount) both require a

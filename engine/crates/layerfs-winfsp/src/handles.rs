@@ -23,6 +23,7 @@ impl Descriptor {
     }
 }
 pub struct Handle {
+    pub(crate) read: Option<crate::mapped_reads::Read>,
     pub(crate) custody: Option<Custody>,
     pub(crate) stat: ViewStat,
     pub(crate) access: crate::opening::Access,
@@ -172,6 +173,9 @@ impl Handle {
         stat
     }
     pub fn close(mut self) -> Result<(), Arc<OpenFailure>> {
+        // Close owns the descriptor now. Stop advertising its name before
+        // releasing the visit that can wake a waiting Commit.
+        drop(self.read.take());
         if let Err(error) = self.custody.as_mut().expect("one explicit close").release() {
             let custody = self
                 .custody
