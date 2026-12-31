@@ -131,7 +131,8 @@ so NFS calls charge nothing.
 | --- | --- | --- | --- |
 | Replies come from published state | `published(value, expected)`; `Incoherent::Unpublished` or `Foreign` refuses the reply | Reply only when the published stat names the expected serial; else `NFS3ERR_IO`, mutation retained | [`request/coherence.rs`](../../../../engine/crates/layerfs-fuse/src/request/coherence.rs), [`mutation.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/mutation.rs) |
 | Entry and attribute lifetime | `TTL` 60 s; bounds how long the kernel answers alone, never makes an answer correct | `actimeo=60` and close-to-open | [`reply.rs`](../../../../engine/crates/layerfs-fuse/src/request/reply.rs), [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
-| Page cache on open | `FOPEN_KEEP_CACHE` on, `FOPEN_DIRECT_IO` off | client cache | [`request/coherence.rs`](../../../../engine/crates/layerfs-fuse/src/request/coherence.rs) |
+| Page cache on open | `FOPEN_KEEP_CACHE` on, `FOPEN_DIRECT_IO` off (`open_flags`) | client cache | [`request/reply.rs`](../../../../engine/crates/layerfs-fuse/src/request/reply.rs) |
+| Ready receipt | Names its route (`Fuse` or `FuseUser`) and the negotiated connection facts | Names the `Nfs` route; connection facts zero, `mount_id` the export's port; `holds_writes` is true, so Status drains first | [`mount.rs`](../../../../engine/crates/layerfs-protocol/src/daemon/mount.rs) |
 | WRITE count | Full count or an error, never short | Short only after a later window failed; earlier windows stay published | [`request/coherence.rs`](../../../../engine/crates/layerfs-fuse/src/request/coherence.rs), [`mutation.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/mutation.rs) |
 | Inode number | Root is inode 1; any other serial is serial + 1 | `fileid`: the same number, so a git index written through one route matches the other | [`number.rs`](../../../../core/crates/layerfs-content/src/filesystem/name/number.rs) |
 | Hard links | Aliases share one serial, so one kernel inode | Aliases share one serial, so one `fileid` | [`link.rs`](../../../../engine/crates/layerfs-vfs/src/requests/link.rs), [`attributes.rs`](../../../../engine/crates/layerfs-nfs/src/protocol/attributes.rs) |
@@ -202,6 +203,12 @@ Only control requests cross the per-disk connection.
   acknowledgement, absent drive mapping, engine revocation, checked close
   and retirement. Losing the controller cannot initiate a Commit. Preserve
   uncertain files and outcomes. Never replay an unacknowledged operation.
+* Windows checks [the live overlay](../../../../engine/crates/layerfs-overlay/src/backing/windows.rs)
+  before file retirement. Logical close, kernel revocation and the release
+  of base readers, captures, operation owners and publication tickets must
+  all be established. The file still requires a successful SQLite close
+  and identity verification through its original handle. The shared
+  cleanup observation reports whether the file is already gone.
 * The boundary covers single-user regular files and directories. Windows
   security descriptors, alternate data streams, reparse points, Unix links,
   case folding, install/upgrade, dirty recovery and public distribution remain outside this route.
@@ -274,7 +281,7 @@ built against that same WinFsp release.
 
 | Test or example | Command | Platform | Shows |
 | --- | --- | --- | --- |
-| [`mount.rs`](../../../../engine/crates/layerfs-daemon/tests/kernel/mount.rs) | `cargo +1.85.1 test --locked -p layerfs-daemon --test kernel mount -- --test-threads=1` | Linux, `/dev/fuse`, `SYS_ADMIN` | The complete root read through ordinary calls with exact modes, times, owners, listings, bytes and link targets; refusals; reversible Busy; full drain; two Workspaces mounted independently |
+| [`mount.rs`](../../../../engine/crates/layerfs-daemon/tests/kernel/mount.rs) | `cargo +1.85.1 test --locked -p layerfs-daemon --test kernel mount -- --test-threads=1` | Linux, `/dev/fuse`, `SYS_ADMIN` | The complete root read through ordinary calls with exact modes, times, owners, listings, bytes and link targets; refusals; full drain; two Workspaces mounted independently |
 | [`coherence.rs`](../../../../engine/crates/layerfs-daemon/tests/kernel/coherence.rs) | `cargo +1.85.1 test --locked -p layerfs-daemon --test kernel coherence -- --test-threads=1` | Linux, `/dev/fuse`, `SYS_ADMIN` | Shared-mapping stores are published; a LOOKUP racing create, unlink or rename never binds a stale inode; under concurrent append no size or read is behind a returned write and reads never shrink ([sizes in flight](fuse.md#sizes-while-a-write-is-in-flight)) |
 | [`remove_dir_all.rs`](../../../../engine/crates/layerfs-daemon/tests/kernel/remove_dir_all.rs) | `cargo +1.85.1 test --locked -p layerfs-daemon --test kernel remove_dir_all -- --nocapture --test-threads=1` | Linux, `/dev/fuse` (`SYS_ADMIN` as root via direct mount, or `fusermount3` as an ordinary user) | High-concurrency `remove_dir_all` of a hardlink-heavy `node_modules/.pnpm` (3,500 packages, 32 removers): no request is retained, the doctor's `broken` stays null and the mount serves on (#1426) |
 | [`fuse_user.rs`](../../../../engine/crates/layerfs-daemon/tests/standalone/fuse_user.rs) | `cargo +1.85.1 test --locked -p layerfs-daemon --test fuse_user -- --test-threads=1` | Linux, `/dev/fuse`, `fusermount3` (package `fuse3`); run as an ordinary user, or as root (the daemon and commands then run as `nobody`) | The real daemon on `fuse-user`: an explicit target adopted, served without `allow_other` (root is refused), committed and kept; an `allow_other` attach mounted with it (its mount row carries `allow_other`; run as root, root reads a file under the mode bits) when `/etc/fuse.conf` holds `user_allow_other`, else refused at `attach:allow-other` with its bind released and nothing mounted; the home's folder with writeback; a full target refused before any mount; a bound abort control on every Ready receipt, or a failed Attach with the mount removed and the bind released; another command identity refuses startup; a fake `fusermount3` first on the daemon's `PATH` that stalls is killed at `HELPER_WAIT` and the attach refused with nothing mounted; one that mounts but keeps the device has its mount found in the table and detached once |

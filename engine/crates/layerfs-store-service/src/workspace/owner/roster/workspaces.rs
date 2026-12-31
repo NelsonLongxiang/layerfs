@@ -17,23 +17,13 @@ use std::{
 };
 
 enum Slot {
-    Starting([u8; 32]),
-    Live {
-        owner: Arc<Mutex<Option<Owner>>>,
-        incarnation: [u8; 32],
-    },
-    Retiring {
-        incarnation: [u8; 32],
-        failure: Option<Arc<OwnerError>>,
-    },
-}
-pub(super) enum CleanupTarget {
-    Client(OwnerClient),
-    Queued,
-    Gone,
+    Starting,
+    Live(Owner),
+    Retiring(Option<Arc<OwnerError>>),
 }
 struct State {
-    slots: BTreeMap<i64, Slot>,
+    // The incarnation stays fixed as the slot changes hands.
+    slots: BTreeMap<i64, ([u8; 32], Slot)>,
     next: i64,
     stopping: bool,
     retired: OwnerWork,
@@ -147,13 +137,8 @@ impl Workspaces {
             return Err(OwnerError::Stopped);
         }
         match state.slots.get(&namespace) {
-            Some(Slot::Live { owner, .. }) => owner
-                .lock()
-                .map_err(|_| OwnerError::Stopped)?
-                .as_ref()
-                .map(Owner::client)
-                .ok_or(OwnerError::Stopped),
-            _ => Err(OwnerError::Overlay(OverlayError::Stale)),
+            Some((_, Slot::Live(owner))) => Ok(owner.client()),
+            _ => Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Stale)),
         }
     }
     /// A refused close or unlink retains its slot and original file custody.
@@ -175,8 +160,8 @@ impl Workspaces {
         let cause = Arc::new(cause);
         if let Ok(mut state) = self.state.lock() {
             match state.slots.get_mut(&namespace) {
-                Some(Slot::Retiring { failure, .. }) => *failure = Some(cause.clone()),
-                Some(Slot::Starting(_)) => {
+                Some((_, Slot::Retiring(failure))) => *failure = Some(cause.clone()),
+                Some((_, Slot::Starting)) => {
                     state.slots.remove(&namespace);
                 }
                 _ => {}
@@ -220,18 +205,8 @@ impl Workspaces {
             if state.stopping {
                 return Err(OwnerError::Stopped);
             }
-            if state.slots.values().any(|slot| match slot {
-                Slot::Starting(stored)
-                | Slot::Live {
-                    incarnation: stored,
-                    ..
-                }
-                | Slot::Retiring {
-                    incarnation: stored,
-                    ..
-                } => *stored == incarnation,
-            }) {
-                return Err(OwnerError::Overlay(OverlayError::Invalid(
+            if state.slots.values().any(|(id, _)| *id == incarnation) {
+                return Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Invalid(
                     "duplicate incarnation",
                 )));
             }
@@ -242,7 +217,7 @@ impl Workspaces {
             state.next = namespace
                 .checked_add(1)
                 .ok_or(OwnerError::IdentityExhausted)?;
-            state.slots.insert(namespace, Slot::Starting(incarnation));
+            state.slots.insert(namespace, (incarnation, Slot::Starting));
             namespace
         };
         let path = self
@@ -285,20 +260,14 @@ impl Workspaces {
             .lock()
             .map_err(|_| OwnerError::Stopped)?
             .slots
-            .insert(
-                namespace,
-                Slot::Live {
-                    owner: Arc::new(Mutex::new(Some(owner))),
-                    incarnation,
-                },
-            );
+            .insert(namespace, (incarnation, Slot::Live(owner)));
         Ok(client)
     }
     pub(super) fn cleanup(
         &self,
         namespace: i64,
         incarnation: [u8; 32],
-    ) -> Result<CleanupTarget, OwnerError> {
+    ) -> Result<bool, OwnerError> {
         let state = self.state.lock().map_err(|_| OwnerError::Stopped)?;
         if state.stopping {
             return Err(OwnerError::Stopped);
@@ -306,45 +275,31 @@ impl Workspaces {
         if namespace <= 0 || namespace >= state.next || incarnation == [0; 32] {
             return Err(OwnerError::Overlay(OverlayError::Stale));
         }
-        match state.slots.get(&namespace) {
-            Some(Slot::Live {
-                owner,
-                incarnation: stored,
-            }) if *stored == incarnation => owner
-                .lock()
-                .map_err(|_| OwnerError::Stopped)?
-                .as_ref()
-                .map(Owner::client)
-                .map(CleanupTarget::Client)
-                .ok_or(OwnerError::Stopped),
-            Some(Slot::Retiring {
-                incarnation: stored,
-                failure,
-            }) if *stored == incarnation => match failure {
-                Some(cause) => Err(OwnerError::Retained(cause.clone())),
-                None => Ok(CleanupTarget::Queued),
-            },
-            None => Ok(CleanupTarget::Gone),
-            _ => Err(OwnerError::Overlay(OverlayError::Stale)),
-        }
+        let client = match state.slots.get(&namespace) {
+            None => return Ok(true),
+            Some((id, Slot::Retiring(failure))) if *id == incarnation => {
+                return match failure {
+                    Some(cause) => Err(OwnerError::Retained(cause.clone())),
+                    None => Ok(false),
+                };
+            }
+            Some((id, Slot::Live(owner))) if *id == incarnation => owner.client(),
+            _ => return Err(OwnerError::Overlay(OverlayError::Stale)),
+        };
+        // Preserve a live owner's observation failure outside the roster lock.
+        drop(state);
+        client.observe_cleanup(None, namespace, incarnation)
     }
     fn clients(&self) -> Result<Vec<OwnerClient>, OwnerError> {
         let state = self.state.lock().map_err(|_| OwnerError::Stopped)?;
-        state
+        Ok(state
             .slots
             .values()
-            .filter_map(|slot| match slot {
-                Slot::Live { owner, .. } => Some(
-                    owner
-                        .lock()
-                        .map_err(|_| OwnerError::Stopped)
-                        .and_then(|owner| {
-                            owner.as_ref().map(Owner::client).ok_or(OwnerError::Stopped)
-                        }),
-                ),
+            .filter_map(|(_, slot)| match slot {
+                Slot::Live(owner) => Some(owner.client()),
                 _ => None,
             })
-            .collect()
+            .collect())
     }
     pub fn diagnostics(&self) -> Result<OwnerWork, OwnerError> {
         let mut total = self.state.lock().map_err(|_| OwnerError::Stopped)?.retired;
@@ -382,23 +337,14 @@ impl Workspaces {
     ) -> Result<(), OwnerError> {
         let owner = {
             let mut state = self.state.lock().map_err(|_| OwnerError::Stopped)?;
-            let Some(Slot::Live { owner, incarnation }) = state.slots.get(&namespace) else {
-                return Err(OwnerError::Stopped);
-            };
-            let incarnation = *incarnation;
-            let owner = owner
-                .lock()
-                .map_err(|_| OwnerError::Stopped)?
-                .take()
-                .ok_or(OwnerError::Stopped)?;
-            state.slots.insert(
-                namespace,
-                Slot::Retiring {
-                    incarnation,
-                    failure: None,
-                },
-            );
-            owner
+            let (_, slot) = state.slots.get_mut(&namespace).ok_or(OwnerError::Stopped)?;
+            match std::mem::replace(slot, Slot::Retiring(None)) {
+                Slot::Live(owner) => owner,
+                other => {
+                    *slot = other;
+                    return Err(OwnerError::Stopped);
+                }
+            }
         };
         // The exact owner is ours. No other namespace waits for this lock.
         let client = owner.client();
@@ -411,12 +357,10 @@ impl Workspaces {
                 // A shutdown, a broken connection or an unfinished logical
                 // close cannot be converted into a successful unmount.
                 if shared.broken.get().is_none()
-                    && state.db.as_ref().is_some_and(|db| {
-                        matches!(
-                            db.cleanup_state(),
-                            Ok(layerfs_overlay::CleanupState::Queued)
-                        )
-                    })
+                    && state
+                        .db
+                        .as_ref()
+                        .is_some_and(|db| matches!(db.ready_for_file_close(), Ok(true)))
                 {
                     backing.terminal();
                 } else {
@@ -446,7 +390,7 @@ impl Workspaces {
                 if let Ok(mut state) = self.state.lock() {
                     if !matches!(
                         state.slots.get(&namespace),
-                        Some(Slot::Retiring { incarnation: id, failure: None }) if *id == incarnation
+                        Some((id, Slot::Retiring(None))) if *id == incarnation
                     ) {
                         return;
                     }
@@ -470,8 +414,8 @@ impl Workspaces {
             state
                 .slots
                 .iter()
-                .filter_map(|(namespace, slot)| {
-                    matches!(slot, Slot::Live { .. }).then_some(*namespace)
+                .filter_map(|(namespace, (_, slot))| {
+                    matches!(slot, Slot::Live(_)).then_some(*namespace)
                 })
                 .collect::<Vec<_>>()
         };

@@ -568,3 +568,52 @@ fn two_drives() {
     x.close();
     println!("TWO independent Stores, separate letters, both release orders");
 }
+
+// The public cleanup observation now reports physical absence. Windows still
+// checks the live Overlay before authorizing its own checked file retirement.
+#[test]
+#[ignore = "requires an isolated private NTFS test directory"]
+fn retirement_requires_last_owner() {
+    use layerfs_os::windows_store::WorkspaceSlot;
+    use layerfs_overlay::{Overlay, ProfileConfig};
+    let base = PathBuf::from(std::env::var_os("LAYERFS_TEST_NTFS_ROOT").unwrap());
+    assert!(base.is_absolute());
+    let root = base.join("retirement");
+    fs::create_dir(&root).unwrap();
+    for n in 1..=3 {
+        let path = root.join(format!("{n}.sqlite"));
+        let slot = WorkspaceSlot::prepare(&path, n).unwrap();
+        let db = Overlay::create(&path, ProfileConfig::default()).unwrap();
+        let file = slot.bind().unwrap();
+        assert!(db.ready_for_file_close().is_err());
+        db.open_workspace([7; 32]).unwrap();
+        assert!(!db.ready_for_file_close().unwrap());
+        match n {
+            1 => {
+                let mount = db.create_kernel_mount_named(1, true).unwrap();
+                db.close().unwrap();
+                assert!(!db.ready_for_file_close().unwrap());
+                db.revoke_kernel_mount(mount).unwrap();
+            }
+            2 => {
+                let source = db.acquire_base_source(2).unwrap();
+                db.close().unwrap();
+                assert!(!db.ready_for_file_close().unwrap());
+                db.release_base_source(source).unwrap();
+            }
+            _ => {
+                let request = db.acquire_operation(3).unwrap();
+                db.close().unwrap();
+                assert!(!db.ready_for_file_close().unwrap());
+                db.release_operation(request).unwrap();
+            }
+        }
+        assert!(db.ready_for_file_close().unwrap());
+        assert!(path.is_file());
+        db.close_database().unwrap();
+        assert!(path.is_file());
+        file.remove_after_close().unwrap();
+        assert!(!path.try_exists().unwrap());
+    }
+    assert!(fs::read_dir(&root).unwrap().next().is_none());
+}

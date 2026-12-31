@@ -82,3 +82,20 @@ pub(super) fn check(file: &File, path: &Path) -> OverlayResult<u64> {
     }
     Ok(held.len())
 }
+
+impl crate::Overlay {
+    /// Windows retains the file unless terminal close is confirmed and the
+    /// kernel, capture, readers, operation pins and publication tickets are gone.
+    /// This grants no permission to unlink before the checked database close.
+    pub fn ready_for_file_close(&self) -> OverlayResult<bool> {
+        let state = self.state()?;
+        let open = self.open.borrow();
+        Ok(state.closed
+            && !matches!(open.mount, Some((_, false)))
+            && state.captured.is_none()
+            && state.base_readers == 0
+            && !self.tickets.pending()
+            && open.operations.len() == 0
+            && open.captured.len() == 0)
+    }
+}
