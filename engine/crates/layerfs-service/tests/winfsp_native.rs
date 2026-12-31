@@ -102,8 +102,9 @@ impl Fixture {
             commands: CommandUser::default(),
             deadline: Instant::now() + Duration::from_secs(25),
         };
+        let counters = Arc::new(InitCounters::new());
         let added = Timing::disabled("windows.init", |timer| {
-            api.add_project(req, timer, Arc::new(InitCounters::new()))
+            api.add_project(req, timer, counters.clone())
         })
         .0
         .map_err(|e| e.error)
@@ -111,7 +112,7 @@ impl Fixture {
         assert_eq!(added.branch.branch.id, branch);
         println!(
             "IMPORT normal wal files={} sqlite={}",
-            files + 1 + if name == "guard" { 2 } else { 0 },
+            counters.read().files,
             added.sqlite_version
         );
         Self {
@@ -624,4 +625,86 @@ fn retirement_requires_last_owner() {
         assert!(!path.try_exists().unwrap());
     }
     assert!(fs::read_dir(&root).unwrap().next().is_none());
+}
+
+/// Cross both the engine window and many Windows buffers with mixed
+/// UTF-16 lengths. A deleted run may span entire intermediate windows.
+#[test]
+#[ignore = "requires an isolated private NTFS test directory and WinFsp"]
+fn directory_windows() {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn check(root: &Path, expected: &BTreeMap<String, Vec<u8>>) {
+        let mut seen = BTreeMap::new();
+        for entry in fs::read_dir(root.join("nested")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let data = &expected[&name];
+            assert!(entry.file_type().unwrap().is_file());
+            assert_eq!(entry.metadata().unwrap().len(), data.len() as u64);
+            let content = fs::read(entry.path()).unwrap();
+            assert_eq!(&content, data);
+            assert!(seen.insert(name, content).is_none());
+        }
+        assert_eq!(&seen, expected);
+        assert!(fs::read_dir(root.join("empty")).unwrap().next().is_none());
+    }
+
+    let name = |i: usize| format!("{i:04}-{}", "界🪟".repeat(i % 19));
+    let mut expected = BTreeMap::new();
+    let fixture = Fixture::with_files("windows", 0, |source| {
+        fs::create_dir(source.join("empty")).unwrap();
+        for i in 0..1057 {
+            let key = name(i);
+            let data = vec![(i % 251) as u8; i % 37];
+            fs::write(source.join("nested").join(&key), &data).unwrap();
+            expected.insert(key, data);
+        }
+    });
+    let mut disk = fixture.start("writer", true);
+    check(&disk.root, &expected);
+    let path = disk.root.join("nested");
+    // Keep the enumeration open across a completed write. The target
+    // lives well past the first Windows buffer in the same engine page.
+    let mut partial = fs::read_dir(&path).unwrap();
+    let first = partial.next().unwrap().unwrap();
+    let target = name(950);
+    assert_ne!(first.file_name().to_str().unwrap(), target);
+    let changed = vec![7; 761];
+    fs::write(path.join(&target), &changed).unwrap();
+    expected.insert(target.clone(), changed);
+    let mut hits = 0;
+    for entry in partial {
+        let entry = entry.unwrap();
+        if entry.file_name().to_str().unwrap() == target {
+            assert_eq!(entry.metadata().unwrap().len(), 761);
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 1);
+    println!("WINDOWS live continuation saw the new length");
+    for i in 200..360 {
+        let key = name(i);
+        fs::remove_file(path.join(&key)).unwrap();
+        assert!(expected.remove(&key).is_some());
+    }
+    let key = name(277);
+    fs::write(path.join(&key), b"replaced").unwrap();
+    expected.insert(key, b"replaced".to_vec());
+    fs::rename(path.join(name(700)), path.join("end")).unwrap();
+    let moved = expected.remove(&name(700)).unwrap();
+    expected.insert("end".to_owned(), moved);
+    check(&disk.root, &expected);
+    let id = disk
+        .send(b"C")
+        .strip_prefix("COMMITTED ")
+        .unwrap()
+        .to_owned();
+    disk.close();
+    let reopened = fixture.start("reopen", false);
+    assert_eq!(reopened.head, id);
+    check(&reopened.root, &expected);
+    reopened.close();
+    println!("WINDOWS 1057 entries, 160 removed, reused name, rename, commit, reopen");
 }

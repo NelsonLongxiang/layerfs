@@ -215,6 +215,11 @@ Only control requests cross the per-disk connection.
   The guard covers aliases and changes through earlier opens. Created
   handles, overlapping mutations, poisoned counters, exhausted generations
   and other hosts require a fresh Getattr. No name or miss is cached.
+* [Windows directory coverage](../../../../engine/crates/layerfs-service/tests/winfsp_native.rs)
+  uses a live mount with 1,057 names of varying UTF-16 lengths. It
+  checks complete enumeration, including a size change during an
+  open scan, deletion across buffers, reuse of a name, a rename,
+  Commit and remount. The client checks every file and an empty directory.
 * Driver file information expires immediately on every writable disk.
   Only the private read-only disk, pinned to a single snapshot for its
   lifetime, permits one second of file information reuse. The security,
