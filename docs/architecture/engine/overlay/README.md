@@ -13,6 +13,12 @@ Each mounted Workspace's own disposable SQLite file of changed names, inodes, by
 | Used by | [Workspace](../workspace/README.md), [Commit](../commit/README.md), [Store calls](../store-calls/README.md), [Kernel routes](../kernel-routes/README.md), [Daemon](../daemon/README.md) |
 | Flows | [A Workspace session](../../flows/workspace.md), [A Commit](../../flows/commit.md) |
 
+The [WinFsp preview](../kernel-routes/README.md#native-windows-via-winfsp)
+uses separate private NTFS slots for the Workspace and its template.
+[Removal](../../../../engine/crates/layerfs-os/src/windows_store/workspace.rs)
+checks the original identity and link count after close, requests deletion
+through the verified handle and confirms absence. Preserve unverified files.
+
 ## Picture
 
 ```text

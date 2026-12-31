@@ -10,9 +10,6 @@ license.workspace = true
 layerfs-overlay = { path = "../layerfs-overlay" }
 layerfs-store-service = { path = "../layerfs-store-service" }
 layerfs-vfs = { path = "../layerfs-vfs" }
-layerfs-fuse = { path = "../layerfs-fuse" }
-# NFS kernel serving: the native route's mount entry beside FUSE.
-layerfs-nfs = { path = "../layerfs-nfs" }
 layerfs-protocol = { path = "../layerfs-protocol" }
 layerfs-content = { path = "../../../core/crates/layerfs-content" }
 layerfs-storage = { path = "../../../core/crates/layerfs-storage" }
@@ -25,6 +22,14 @@ nix = { version = "=0.31.3", features = ["fs", "user", "process", "resource", "s
 layerfs-os = { path = "../layerfs-os" }
 # Its build in Hello: the sha256 of its own executable (one-root §3.4).
 sha2 = "=0.11.0"
+
+[target.'cfg(not(windows))'.dependencies]
+layerfs-fuse = { path = "../layerfs-fuse" }
+# NFS kernel serving: the native route's mount entry beside FUSE.
+layerfs-nfs = { path = "../layerfs-nfs" }
+
+[target.'cfg(windows)'.dependencies]
+layerfs-winfsp = { path = "../layerfs-winfsp", optional = true, features = ["winfsp"] }
 
 [dev-dependencies]
 blake3 = { version = "=1.8.5", default-features = false }
@@ -58,6 +63,7 @@ name = "idle_memory"
 path = "tests/standalone/idle_memory.rs"
 
 [features]
+winfsp = ["dep:layerfs-winfsp"]
 # Test-only fault switches for daemon Activity custody and reclaim panic
 # recovery tests (#214). Never a default feature; only forwards
 # layerfs-store-service/daemon-fault, as the boundary guard checks.

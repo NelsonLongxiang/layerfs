@@ -1,6 +1,8 @@
 //! Whether this process may open the global Store directly (#352 F-020).
 //!
-//! Every opener of one Store must share one Linux kernel and the local
+//! Windows checks the local private NTFS directory and handle identity
+//! via layerfs-os. All openers must share the same host. On Linux the
+//! direct route requires the same running kernel and the local
 //! filesystem that holds it: SQLite's WAL locks and the writers' admission
 //! lane (a `flock` on the Store's directory) coordinate only within one
 //! kernel. The guard checks what this process can verify before it opens any
@@ -108,7 +110,16 @@ pub fn check(store: &Path) -> Result<&'static str, Unsupported> {
         check_private_directory(directory)?;
         local(directory)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        layerfs_os::windows_store::Store::open(store)
+            .and_then(|file| file.sidecars())
+            .map(|_| "ntfs")
+            .map_err(|_| {
+                Unsupported("expected an existing private NTFS Store and safe sidecars".to_owned())
+            })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = store;
         Err(Unsupported(

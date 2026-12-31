@@ -18,6 +18,12 @@ A project is a named LayerStack in a Store. Init reads the whole source:
 is no Git-ignore filtering. Every file keeps its bytes but one kind: a git
 index gets the numbers a mount shows for its files ([Git index](#git-index)).
 
+[Windows live add](../../../../engine/crates/layerfs-project/src/import/windows.rs)
+admits a stable, separate local NTFS tree on the Store drive. It verifies
+identities and ancestor handles, maps the read-only bit to the file mode
+and imports Git indexes as ordinary bytes. Reparse points and file aliases
+are refused. This serves the [WinFsp preview](../kernel-routes/README.md#native-windows-via-winfsp).
+
 ## Picture
 
 ```text

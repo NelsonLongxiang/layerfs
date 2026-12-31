@@ -13,6 +13,7 @@ use super::op::{hex, open_scratch, reserve_scratch, sidecars, stop_at};
 use super::repack::Repacked;
 use super::space;
 use super::types::{db_error, io_error, MarkTuple};
+#[cfg(unix)]
 use super::verify::immutable_uri;
 use super::window::{windows, ReadAhead};
 use crate::backend::error::BackendError;
@@ -675,6 +676,7 @@ fn page_settings(connection: &Connection) -> HistoryResult<(i64, i64, i64, i64)>
 /// §7 steps 2–5: create the fresh Store, copy only retained rows, then build
 /// the secondary indexes and triggers, recompute the totals, and switch the
 /// file to WAL.
+#[cfg(unix)]
 pub(crate) fn build(
     input: BuildInput<'_>,
     reserved: &mut Option<std::fs::File>,

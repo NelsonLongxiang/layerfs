@@ -1,0 +1,34 @@
+[package]
+name = "layerfs-service"
+description = "Windows-only foreground Workspace process for the native WinFsp route."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+winfsp = ["layerfs-daemon/winfsp"]
+
+[[bin]]
+name = "layerfs-service"
+path = "src/main.rs"
+required-features = ["winfsp"]
+
+[target.'cfg(windows)'.dependencies]
+layerfs-daemon = { path = "../layerfs-daemon" }
+layerfs-history = { path = "../../../core/crates/layerfs-history" }
+
+[target.'cfg(windows)'.dev-dependencies]
+layerfs-content = { path = "../../../core/crates/layerfs-content" }
+layerfs-os = { path = "../layerfs-os" }
+layerfs-overlay = { path = "../layerfs-overlay" }
+layerfs-vfs = { path = "../layerfs-vfs" }
+layerfs-persistence = { path = "../layerfs-persistence" }
+layerfs-project = { path = "../layerfs-project" }
+layerfs-storage = { path = "../../../core/crates/layerfs-storage" }
+layerfs-telemetry = { path = "../../../core/crates/layerfs-telemetry" }
+
+[[test]]
+name = "winfsp_native"
+path = "tests/winfsp_native.rs"
+required-features = ["winfsp"]

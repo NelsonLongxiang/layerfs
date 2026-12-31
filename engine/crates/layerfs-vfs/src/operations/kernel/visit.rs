@@ -32,6 +32,15 @@ const ROUNDS: usize = 4;
 #[derive(Clone, Debug)]
 pub enum KernelInput {
     Named(Operation),
+    /// A Windows delete or rename names an already opened object. Resolve
+    /// both names again in the deciding visit, including a pending delete.
+    #[cfg(windows)]
+    Guarded {
+        operation: Operation,
+        expected: u64,
+        replacement: Option<u64>,
+        check_only: bool,
+    },
     /// `Position::End` is an `O_APPEND` write: its bytes land at the file's
     /// end as the job finds it, not where the kernel's cached size put them.
     /// A `cached` (mapped) store always names its offset.
@@ -51,6 +60,8 @@ impl KernelInput {
     pub fn operation(&self, file: Option<OpenFile>) -> Option<Operation> {
         Some(match (self, file) {
             (Self::Named(operation), None) => operation.clone(),
+            #[cfg(windows)]
+            (Self::Guarded { operation, .. }, None) => operation.clone(),
             (
                 Self::Write {
                     position,
@@ -337,6 +348,73 @@ impl KernelReadVisit {
     }
 }
 impl KernelMutationVisit {
+    /// Evaluate the handle condition and mutation on precisely the same rows.
+    /// No descriptor is acquired by this check. If a base lookup is needed,
+    /// the next visit must check both names again before publication.
+    #[cfg(windows)]
+    fn decide_windows(
+        &self,
+        job: &NamespaceJob,
+        db: &Overlay,
+        rows: SourceRows<'_>,
+    ) -> WorkspaceResult<Decided> {
+        use layerfs_overlay::KernelDecision;
+        let mount = self.request.mount;
+        let KernelInput::Guarded {
+            expected,
+            replacement,
+            check_only,
+            ..
+        } = &self.request.input
+        else {
+            return job.decide_visit(db, rows, mount);
+        };
+        let reject = |reason| Decided::Final(JobOutcome::Refused(reason));
+        let (from, to) = match &job.operation {
+            Operation::Unlink { parent, name } | Operation::Rmdir { parent, name }
+                if replacement.is_none() =>
+            {
+                ((*parent, name, *expected), None)
+            }
+            Operation::Rename {
+                parent,
+                name,
+                new_parent,
+                new_name,
+                replace,
+                ..
+            } if !check_only && *replace == replacement.is_some() => (
+                (*parent, name, *expected),
+                replacement.map(|id| (*new_parent, new_name, id)),
+            ),
+            _ => return Ok(reject(Refusal::Invalid)),
+        };
+        for (parent, name, id) in std::iter::once(from).chain(to) {
+            let lookup = KernelReadOperation::Lookup {
+                parent,
+                name: name.clone(),
+            };
+            let answer = decide_read(&lookup, &job.facts, None, mount, rows, parent)?;
+            let (KernelDecision::Needs(value) | KernelDecision::Finished { value, .. }) = answer;
+            match value {
+                KernelReadDecision::Value(found) if found.inode.serial == id => {}
+                KernelReadDecision::Value(_) => return Ok(reject(Refusal::Missing)),
+                KernelReadDecision::Needs(needs) => {
+                    return Ok(Decided::Final(JobOutcome::Needs(needs)))
+                }
+                KernelReadDecision::Refused { refusal, .. } => return Ok(reject(refusal)),
+                KernelReadDecision::Failed(error) => return Err(error),
+                KernelReadDecision::Reacquired(_) => return Ok(reject(Refusal::Invalid)),
+            }
+        }
+        match job.decide_visit(db, rows, mount)? {
+            Decided::Publish { .. } if *check_only => {
+                Ok(Decided::Final(JobOutcome::Unchanged { inode: None }))
+            }
+            result => Ok(result),
+        }
+    }
+
     pub const fn mount(&self) -> KernelMount {
         self.request.mount
     }
@@ -402,7 +480,11 @@ impl KernelMutationVisit {
             };
             let mut round = 0;
             loop {
-                match job.decide_visit(db, rows, mount) {
+                #[cfg(not(windows))]
+                let decision = job.decide_visit(db, rows, mount);
+                #[cfg(windows)]
+                let decision = self.decide_windows(&job, db, rows);
+                match decision {
                     Ok(Decided::Final(JobOutcome::Needs(needs)))
                         if round < ROUNDS
                             && supply(

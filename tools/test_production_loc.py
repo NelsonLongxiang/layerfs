@@ -111,6 +111,10 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(production_loc.crate_layer("layerfs-workspace", engine), "engine")
         self.assertEqual(production_loc.crate_layer("layerfs-workspace", control), "control")
 
+    def test_native_windows_disk_and_entry_are_engine_crates(self):
+        for name in ("layerfs-service", "layerfs-winfsp"):
+            self.assertEqual(production_loc.crate_layer(name), "engine")
+
     def test_front_ends_are_api_crates_and_nfs_is_engine(self):
         # #533 step 2: the NFS export; the call surface, binary, binding and PyO3 module.
         self.assertEqual(production_loc.crate_layer("layerfs-nfs"), "engine")
@@ -154,7 +158,7 @@ class CounterTests(unittest.TestCase):
             write(self.root, f"core/crates/layerfs-api/{name}", "pub fn value() {}\n")
         files = production_loc.scope_files(self.root, "api")
         self.assertEqual(
-            [str(path.relative_to(self.root / "core/crates/layerfs-api")) for path in files],
+            [path.relative_to(self.root / "core/crates/layerfs-api").as_posix() for path in files],
             ["core/src/lib.rs", "sdk/src/client.rs"],
         )
         self.assertEqual(production_loc.scan(self.root)["scopes"]["api"]["lines"], 2)
@@ -179,7 +183,7 @@ class CounterTests(unittest.TestCase):
         write(self.root, "api/binding/examples/restore_record.rs", "pub fn example() {}\n")
         files = production_loc.scope_files(self.root, "api")
         self.assertEqual(
-            sorted(str(path.relative_to(self.root / "api")) for path in files),
+            sorted(path.relative_to(self.root / "api").as_posix() for path in files),
             [
                 "agent/cli/src/index.js",
                 "agent/sdk/src/index.js",
@@ -372,13 +376,17 @@ class CounterTests(unittest.TestCase):
         write(self.root, "crates/example/tests/it.rs", "pub const T: u8 = 1;\n")
         write(self.root, "crates/example/examples/demo.rs", "pub const E: u8 = 1;\n")
         write(self.root, "crates/example/benches/bench.rs", "pub const B: u8 = 1;\n")
-        relative = [str(path.relative_to(self.root)) for path in production_loc.scope_files(self.root, "reference")]
+        relative = [
+            path.relative_to(self.root).as_posix() for path in production_loc.scope_files(self.root, "reference")
+        ]
         self.assertEqual(relative, ["crates/example/src/lib.rs"])
 
     def test_target_directories_are_excluded(self):
         write(self.root, "crates/example/src/lib.rs", "pub const N: u8 = 1;\n")
         write(self.root, "crates/example/target/generated.rs", "pub const G: u8 = 1;\n")
-        relative = [str(path.relative_to(self.root)) for path in production_loc.scope_files(self.root, "reference")]
+        relative = [
+            path.relative_to(self.root).as_posix() for path in production_loc.scope_files(self.root, "reference")
+        ]
         self.assertEqual(relative, ["crates/example/src/lib.rs"])
 
     def test_scan_separates_scopes_and_reports_a_combined_total(self):

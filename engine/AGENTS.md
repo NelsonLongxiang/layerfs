@@ -16,6 +16,7 @@ is in the [archived guide history](../docs/research/history/agents-guides/README
 | `layerfs-os` | what the kernel reports: the process facts the home and the Sandbox driver share (`process`), the macOS mount table and bounded host-name resolution (`network`), the Sandbox runtime layer (`runtime`) | [Bridge](../docs/architecture/engine/bridge/README.md) |
 | `layerfs-daemon` | mounted Workspaces, their overlay connections and locks, mount/Ready/unmount, Commit composition, the direct Store adapter | [Daemon](../docs/architecture/engine/daemon/README.md) |
 | `layerfs-fuse`, `layerfs-nfs` | the kernel routes: FUSE and NFS as peers over the shared mount ports in `layerfs-vfs` (#535 D3) | [Kernel routes](../docs/architecture/engine/kernel-routes/README.md) |
+| `layerfs-winfsp`, `layerfs-service` | x64 Windows callbacks and foreground entry under the explicit winfsp feature | [Windows](../docs/architecture/engine/kernel-routes/README.md#native-windows-via-winfsp) |
 | `layerfs-overlay` | each Workspace's own overlay SQLite file | [Overlay](../docs/architecture/engine/overlay/README.md) |
 | `layerfs-persistence` | global Store writes, SQLite and PostgreSQL (#535 D2) | [Store](../docs/architecture/engine/store/README.md) |
 | `layerfs-project` | native import; Project Store Init and install (`layerfs-project::store`) | [Project Init](../docs/architecture/engine/project-init/README.md) |
@@ -390,6 +391,8 @@ dependency change is authorized.
 | Crate | Allowed module | Why |
 | --- | --- | --- |
 | `layerfs-persistence` | `src/backend/sqlite/lifecycle/file_control.rs`, macOS only | sets and reads back `SQLITE_FCNTL_PERSIST_WAL` under sole seal ownership and on a live-Store snapshot's own new destination connection (#506); owner authorization 2026-10-07, "Approve the narrowly audited seal wrapper" ([decision](https://github.com/Ephemeral-AI-Lab/layerfs/blob/af2ad92bce866b4e3e11365f016b12806828a53b/core/docs/issues/307/SEAL-PERSIST-WAL-DECISION-20261007.md)); no manual sidecar deletion |
+| `layerfs-winfsp` | `src/ffi.rs`, `src/callbacks.rs`, `src/mount.rs`, `src/drive.rs` | WinFsp x64 ABI, checked callback buffers, dispatcher ownership and drive queries only |
+| `layerfs-os` | `src/windows_store/native.rs`, Windows | local NTFS identity, private ACL and writer lock checks, handle-bound Workspace retirement |
 | `layerfs-os` | `src/process/darwin.rs`, macOS only | `proc_pidinfo`, `proc_listallpids` and the `sysctl` boot id, each with its SAFETY comment; moved below the drivers by layerfs-project#112 (finding R10, accepted 2026-11-06, #101 M-3), into `layerfs-bridge` (now `layerfs-os`, #828) |
 | `layerfs-os` | `src/process/inherit.rs`, Unix | `Command::pre_exec` marking every descriptor above stderr close-on-exec in a spawned host worker (Linux `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`, else `fcntl` over the descriptors listed before the fork), each with its SAFETY comment; #833 review finding 1, owner approved 2026-11-27 ("Approve it") |
 | `layerfs-os` | `src/process/exit_on.rs`, Unix | `sigaction` setting a handler for `SIGINT`/`SIGTERM` once the CLI's signal wait failed, and the handler's `_exit` with the CLI's outcome-unknown code (3) unless its answer is written, each with its SAFETY comment; the handler does only atomic loads and `_exit`; layerfs-project#373 review 7, owner approved 2026-12-08 ("Approve it") |

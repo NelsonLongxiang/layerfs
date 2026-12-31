@@ -8,7 +8,8 @@
 // process/inherit.rs (a spawned child's descriptors marked close-on-exec
 // between fork and exec, #833), process/exit_on.rs (a signal handler
 // that ends the process with a chosen code, layerfs-project#373) and
-// process/trim.rs (glibc's malloc_trim, layerfs-project#352)
+// process/trim.rs (glibc's malloc_trim, layerfs-project#352), and
+// windows_store/native.rs (private NTFS identity, locking and reclamation).
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #[cfg(unix)]
@@ -19,6 +20,11 @@ pub(crate) mod mount_table;
 pub mod network;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod process;
+#[cfg(windows)]
+#[path = "process/namespace.rs"]
+pub mod process;
 pub mod random;
 pub mod runtime;
 pub mod share;
+#[cfg(windows)]
+pub mod windows_store;

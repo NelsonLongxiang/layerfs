@@ -1,20 +1,23 @@
 //! Host Init and original handoff/failure custody.
 use crate as layerfs_project;
 use layerfs_history::{
-    error::NameTakenState, BranchId, BranchSnapshot, HistoryCatalog, HistoryCatalogConfig,
-    HistoryError, HistoryName, InitStatistics, LayerStackId,
+    error::NameTakenState, BranchId, BranchSnapshot, HistoryCatalogConfig, HistoryError,
+    HistoryName, LayerStackId,
 };
-use layerfs_persistence::{
-    PersistenceConfig, SealedStore, SqliteAcquisitionSchema, SqliteHandles,
-    SqlitePersistenceProfile,
-};
-use layerfs_project::{InitCounters, InitStep, Initialized, ProjectError};
-use layerfs_protocol::provision::manifest::{
-    check_destination, ProviderKind, StoreManifest, StoreProfile,
-};
-use layerfs_storage::{port::PersistenceError, Storage, StorageError, StoragePolicy};
+use layerfs_persistence::{PersistenceConfig, SealedStore};
+use layerfs_project::{InitCounters, Initialized, ProjectError};
+use layerfs_protocol::provision::manifest::StoreManifest;
+use layerfs_storage::{port::PersistenceError, StorageError, StoragePolicy};
 use layerfs_telemetry::timer::{Active, TimingScope};
 use std::{fmt, path::PathBuf, sync::Arc, time::Instant};
+#[cfg(unix)]
+use {
+    layerfs_history::{HistoryCatalog, InitStatistics},
+    layerfs_persistence::{SqliteAcquisitionSchema, SqliteHandles, SqlitePersistenceProfile},
+    layerfs_project::InitStep,
+    layerfs_protocol::provision::manifest::{check_destination, ProviderKind, StoreProfile},
+    layerfs_storage::Storage,
+};
 
 /// One host Project Init. The Store is created once with acquisition tables.
 #[derive(Debug)]
@@ -98,6 +101,23 @@ impl fmt::Display for InitFailure {
 }
 impl std::error::Error for InitFailure {}
 
+// Windows adds a project through a live local Store. Refuse sealed
+// imports before creating a destination.
+#[cfg(not(unix))]
+pub(crate) fn initialize(
+    request: InitRequest,
+    _timer: &TimingScope<'_, Active>,
+    _counters: Arc<InitCounters>,
+) -> Result<SealedProject, Box<InitFailure>> {
+    Err(Box::new(InitFailure {
+        request,
+        error: InitError::Project(ProjectError::Unsupported),
+        initialized: None,
+        branch: None,
+    }))
+}
+
+#[cfg(unix)]
 /// Builds and seals one complete Store. It never opens that Store again and
 /// returns no data-serving runtime. On failure, output and original known
 /// outcomes remain owned by the caller; no file deletion or replay occurs.

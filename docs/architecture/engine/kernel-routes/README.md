@@ -2,12 +2,12 @@
 
 > **Status:** Current architecture guide for LayerFS 2.0.0; maintained with the source.
 
-How the kernel reaches a mounted Workspace: route-neutral mount ports, then FUSE or a loopback NFSv3 export, with the cache-coherence rules both keep.
+How the kernel reaches a mounted Workspace: route-neutral mount ports, then FUSE, a loopback NFSv3 export or the opt-in [native Windows route](#native-windows-via-winfsp).
 
 | | |
 | --- | --- |
 | Layer | [Engine](../README.md) |
-| Crates | `layerfs-vfs` (the mount ports, `ports/`), `layerfs-fuse`, `layerfs-nfs` |
+| Crates | `layerfs-vfs` (the mount ports, `ports/`), `layerfs-fuse`, `layerfs-nfs`, `layerfs-winfsp` |
 | Source | [`layerfs-vfs/src/ports`](../../../../engine/crates/layerfs-vfs/src/ports), [`layerfs-fuse/src`](../../../../engine/crates/layerfs-fuse/src), [`layerfs-nfs/src`](../../../../engine/crates/layerfs-nfs/src), [pinned fuser fork](fuse.md#fuser-git-dependency) |
 | Uses | [Workspace](../workspace/README.md), [Overlay](../overlay/README.md) |
 | Used by | [Daemon](../daemon/README.md) |
@@ -142,6 +142,76 @@ so NFS calls charge nothing.
 An install of the Workspace's own captured root sends nothing: the tree the
 mount shows is unchanged. The overlay is disposable and never synchronized to
 stable media.
+
+### Native Windows via WinFsp
+
+This opt-in x64 MSVC route runs one foreground child per disk. The stock
+platform selection, Unix mount owners, controller wire and SDK stay unchanged.
+
+```text
+ Windows client -> drive -> WinFsp -> layerfs-winfsp -> VFS mount ports
+                                  |                       |
+ controller <-> private pipes <-> layerfs-service.exe      |
+                                  +-> daemon -> Workspace + Store
+```
+
+* [Entry](../../../../engine/crates/layerfs-service/src/foreground.rs)
+  accepts `--winfsp-stdio <absolute Store path>` in a fresh private scratch
+  directory. The controller provisions WinFsp and owns both anonymous pipes.
+  It sends `LFW1`, a mode byte (0 read only, 1 writable), the 17 Branch ID
+  bytes, 32 binding bytes and 32 cursor bytes. Keep keys out of arguments
+  and logs. This is internal, single-user test control. It installs no
+  system service, listener, Shell extension or general-purpose command host.
+* [Disk](../../../../engine/crates/layerfs-daemon/src/workspace/windows.rs)
+  opens a private local SQLite Store in Normal mode, binds a fresh Workspace,
+  admits its kernel mount, then starts one dispatcher on one checked free
+  drive letter. `READY <pid> <drive> <head>` acknowledges startup. A missing
+  head prints as `-`. A racing device claim fails without another attempt.
+* [Adapter](../../../../engine/crates/layerfs-winfsp/src) forwards real opens,
+  bounded reads and writes, EOF changes, create, rename and delete through
+  the common ports. Names are case sensitive and case preserving. Directory
+  replies resume after a name, obtain dot entries by serial and merge
+  inherited attributes with overlay rows. A reply publishes no numeric
+  cookies. The disk declares 4 TiB as FUSE and NFS do. Physical capacity
+  and write admission are independent of the declared value.
+* The [deciding visit](../../../../engine/crates/layerfs-vfs/src/operations/kernel/visit.rs)
+  checks the open source and any replacement against the same rows as the
+  mutation. A pending deletion checks only. Delete Cleanup guards the
+  identity again. Close releases the descriptor and lookup references.
+* Send one byte per operation. `C` explicitly commits a writable Workspace
+  and returns `COMMITTED <id>`, `CURRENT <head>` or `CONFLICT`. A read-only
+  disk answers `READONLY`. Commit and `U` (terminal unmount) both require a
+  quiet interval through the final Close. `BUSY` keeps the same disk usable.
+  Unmount discards uncommitted changes. `CLOSED` requires the dispatcher
+  acknowledgement, absent drive mapping, engine revocation, checked close
+  and retirement. Losing the controller cannot initiate a Commit. Preserve
+  uncertain files and outcomes. Never replay an unacknowledged operation.
+* The boundary covers single-user regular files and directories. Windows
+  security descriptors, alternate data streams, reparse points, Unix links,
+  case folding, install/upgrade, automatic recovery and public CLI or SDK
+  selection remain outside this route.
+
+Build with the official WinFsp x64 SDK import library directory in
+`WINFSP_LIB`. The test host needs the matching signed runtime on its DLL
+search path, an ordinary user, free drive letters and a fresh private NTFS
+directory in `LAYERFS_TEST_NTFS_ROOT`. Set TEMP and TMP inside that root.
+
+```powershell
+cargo build --locked -p layerfs-service --features winfsp
+cargo test --locked -p layerfs-winfsp -p layerfs-service --features layerfs-service/winfsp --no-run --test winfsp_native --test winfsp_drive --test winfsp_abi
+```
+
+[Native cases](../../../../engine/crates/layerfs-service/tests/winfsp_native.rs)
+run one at a time under a process-tree deadline of at most 120 seconds.
+Run each staged test executable with `--test-threads=1`. For native cases add
+`--ignored --exact <name> --nocapture`. Stage the service beside the native
+test. The `ordinary_path` test also needs the adjacent `winfsp-shell.exe`,
+built from [the Shell client](../../../../engine/crates/layerfs-service/tests/winfsp_native/shell.cpp)
+with MSVC, Unicode source, C++17, shell32, ole32 and uuid. The client issues
+file and directory renames through the installed Windows Shell. It does
+not inject input. Compare the Rust layout output to
+[the C probe](../../../../engine/crates/layerfs-winfsp/tests/abi/winfsp_layout.c)
+built against that same WinFsp release.
 
 ## Invariants
 

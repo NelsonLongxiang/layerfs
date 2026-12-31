@@ -9,9 +9,11 @@
 //! command launch and supervision stay with the Sandbox or external executor.
 #![forbid(unsafe_code)]
 
+#[cfg(not(windows))]
 mod operator;
 mod ports;
 pub use ports::{request as mount_request, Mounted};
+#[cfg(not(windows))]
 pub mod telemetry;
 pub use layerfs_store_service::store::{self, install as shared_install, open as bootstrap};
 
@@ -20,7 +22,14 @@ pub use layerfs_store_service::{
     ServiceClass, WorkspacePanic,
 };
 
+#[cfg(not(windows))]
 pub mod workspace;
 
+#[cfg(all(windows, feature = "winfsp"))]
+#[path = "workspace/windows.rs"]
+pub mod windows;
+
+#[cfg(not(windows))]
 pub mod application;
+#[cfg(not(windows))]
 pub mod install;

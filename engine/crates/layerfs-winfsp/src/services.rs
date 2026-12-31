@@ -1,0 +1,168 @@
+//! The bridge between WinFsp callbacks and the mount services: the
+//! context one mounted file system carries, and the blocking future
+//! runner a synchronous WinFsp callback drives.
+pub use crate::admission::DrainError;
+use layerfs_overlay::KernelMount;
+use layerfs_vfs::ports::mount::{Fence, MountServices, RequestServices};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// What one mounted Workspace carries into every callback.
+pub struct Context {
+    pub services: Arc<dyn MountServices>,
+    pub fence: Fence,
+    /// Exact engine-admitted mount token supplied by the caller.
+    pub mount: KernelMount,
+    pub(crate) retained: Arc<Retained>,
+    pub(crate) admission: crate::admission::Admission,
+    dispatcher: AtomicU8,
+    writable: bool,
+}
+
+pub(crate) struct Retained {
+    fence: Fence,
+    failures: Mutex<Vec<Arc<crate::handles::OpenFailure>>>,
+}
+impl Retained {
+    fn check_clear(&self) -> Result<(), DrainError> {
+        if self
+            .failures
+            .lock()
+            .map_err(|_| DrainError::Retained)?
+            .is_empty()
+        {
+            Ok(())
+        } else {
+            Err(DrainError::Retained)
+        }
+    }
+
+    pub(crate) fn record(&self, failure: Arc<crate::handles::OpenFailure>) {
+        self.fence.stop();
+        self.failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(failure);
+    }
+}
+
+/// Admission stays closed during the dirty observation. Dropping the
+/// guard before seal leaves the same mount usable.
+pub struct UnmountCheck<'a> {
+    context: &'a Context,
+    pause: crate::admission::Pause<'a>,
+}
+impl UnmountCheck<'_> {
+    pub fn seal(self) -> Result<(), DrainError> {
+        self.context.retained.check_clear()?;
+        if !self.context.serving() {
+            return Err(DrainError::Stopped);
+        }
+        self.pause.seal();
+        self.context.fence.stop();
+        Ok(())
+    }
+}
+
+impl Context {
+    /// Caller supplies the engine-admitted mount identity; this constructor acquires nothing.
+    pub fn new(services: Arc<dyn MountServices>, fence: Fence, mount: KernelMount) -> Self {
+        let retained = Arc::new(Retained {
+            fence: fence.clone(),
+            failures: Mutex::new(Vec::new()),
+        });
+        Self {
+            services,
+            fence,
+            mount,
+            retained,
+            admission: Default::default(),
+            dispatcher: AtomicU8::new(0),
+            writable: false,
+        }
+    }
+
+    /// Host opt-in, never inferred from a caller's access bits.
+    pub fn new_writable(
+        services: Arc<dyn MountServices>,
+        fence: Fence,
+        mount: KernelMount,
+    ) -> Self {
+        Self {
+            writable: true,
+            ..Self::new(services, fence, mount)
+        }
+    }
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
+    /// Wait for already submitted callbacks (including delayed Close) before
+    /// the single idle-to-checking transition. Admission stays open during
+    /// the wait. Live owners at the deadline keep the mount usable.
+    pub fn prepare_unmount_within(
+        &self,
+        within: std::time::Duration,
+    ) -> Result<UnmountCheck<'_>, DrainError> {
+        self.retained.check_clear()?;
+        if !self.serving() {
+            return Err(DrainError::Stopped);
+        }
+        let pause = self.admission.prepare(within)?;
+        self.retained.check_clear()?;
+        Ok(UnmountCheck {
+            context: self,
+            pause,
+        })
+    }
+
+    pub(crate) fn dispatcher_stopped(&self, normally: bool) {
+        // An early, abnormal or duplicate stop cannot certify a normal shutdown.
+        let normal = normally && self.admission.closed();
+        if !normal
+            || self
+                .dispatcher
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            self.dispatcher.store(2, Ordering::Release);
+        }
+        self.fence.stop();
+    }
+
+    /// The last WinFsp callback acknowledged the requested stop after admission closed.
+    pub fn stopped_normally(&self) -> bool {
+        self.dispatcher.load(Ordering::Acquire) == 1
+    }
+
+    pub fn serving(&self) -> bool {
+        self.dispatcher.load(Ordering::Acquire) == 0 && !self.fence.stopped()
+    }
+    pub fn next_request(&self) -> Result<u64, layerfs_vfs::ports::mount::ServiceError> {
+        static REQUEST: AtomicU64 = AtomicU64::new(1);
+        REQUEST
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| Box::new(std::io::Error::other("kernel request identity exhausted")) as _)
+    }
+    /// Unknown or failed disposal stops new requests; retain exact custody, never replay it.
+    pub(crate) fn retain(&self, failure: Arc<crate::handles::OpenFailure>) {
+        self.retained.record(failure);
+    }
+    pub fn retained_failures(&self) -> Vec<Arc<crate::handles::OpenFailure>> {
+        self.retained
+            .failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub(crate) fn acquire(
+        &self,
+    ) -> Result<Arc<dyn RequestServices>, layerfs_vfs::ports::mount::ServiceError> {
+        if self.fence.stopped() {
+            return Err(Box::new(layerfs_vfs::ports::mount::Fenced));
+        }
+        self.services.request(&self.fence)
+    }
+}
+
+pub(crate) use layerfs_vfs::ports::wait::wait as block_on;

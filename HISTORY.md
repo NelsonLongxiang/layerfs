@@ -17,6 +17,8 @@ first:
 - YYYY-MM-DD (<issue/PR>): <concise summary of the new feature and where it lives>
 ```
 
+- 2026-12-31 (local WinFsp preview) Add an opt-in Windows x64 foreground disk route over the shared Workspace and Commit engine.
+
 ---
 
 ## Archived root AGENTS.md (commit `4fd233cf2`)

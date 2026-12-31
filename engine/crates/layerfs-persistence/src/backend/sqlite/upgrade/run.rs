@@ -80,6 +80,9 @@ fn recorded_variant<C: Chain>(path: &Path, schema: i64, user_version: i64) -> Op
     let recognize = (C::steps().iter().find(|step| step.from == schema))?.recognize;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
     let connection = match super::format::wal_committed(path).ok()? {
+        #[cfg(not(unix))]
+        false => return None,
+        #[cfg(unix)]
         false => {
             let uri = crate::backend::sqlite::compact::verify::immutable_uri(path);
             Connection::open_with_flags(uri, flags).ok()?

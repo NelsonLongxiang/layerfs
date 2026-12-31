@@ -8,6 +8,12 @@ The SQLite backend of the [Store](README.md): one WAL file every opener shares t
 | --- | --- |
 | Source | [`backend/sqlite/`](../../../../engine/crates/layerfs-persistence/src/backend/sqlite), [`sql/sqlite/`](../../../../engine/crates/layerfs-persistence/sql/sqlite), [`config/sqlite.rs`](../../../../engine/crates/layerfs-persistence/src/config/sqlite.rs), [`config/sqlite.rs`](../../../../engine/crates/layerfs-persistence/src/config/sqlite.rs) |
 
+The [Windows preview](../kernel-routes/README.md#native-windows-via-winfsp)
+uses Normal on local NTFS. [Admission](../../../../engine/crates/layerfs-os/src/windows_store.rs)
+pins directory handles, checks private current-user and SYSTEM access,
+rejects reparse points and file aliases, and serializes cooperating writers
+with a fixed byte-range lock. POSIX compaction and migration are out of scope.
+
 ## Schema
 
 ```text

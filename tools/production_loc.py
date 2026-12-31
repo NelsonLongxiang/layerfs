@@ -400,6 +400,8 @@ def counted_lines(path: Path) -> int:
 
 SCOPES = ("core", "engine", "control", "reference", "api", "dsh")
 ENGINE_CRATES = {
+    "layerfs-service",
+    "layerfs-winfsp",
     "layerfs-protocol",
     "layerfs-os",
     "layerfs-vfs",

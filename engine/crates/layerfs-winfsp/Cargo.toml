@@ -1,0 +1,15 @@
+[package]
+name = "layerfs-winfsp"
+description = "WinFsp x64 callbacks over the common LayerFS mount ports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+winfsp = []
+
+[target.'cfg(windows)'.dependencies]
+layerfs-content = { path = "../../../core/crates/layerfs-content" }
+layerfs-overlay = { path = "../layerfs-overlay" }
+layerfs-vfs = { path = "../layerfs-vfs" }

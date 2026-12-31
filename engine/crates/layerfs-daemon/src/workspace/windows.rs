@@ -1,0 +1,224 @@
+//! One foreground Windows disk. The daemon owns the Workspace. The adapter
+//! owns the WinFsp callbacks, admission and the concrete drive claim.
+use crate::store::{
+    kernel_guard, open::open_store_observed, BindRequest, BoundWorkspace, CommitOptions,
+};
+use crate::{Mounted, Owner, OwnerConfig};
+use layerfs_history::{BranchId, CommitId, CommitOutcome, WorkspaceId};
+use layerfs_os::windows_store::{WorkspaceFile, WorkspaceSlot};
+use layerfs_overlay::ProfileConfig;
+use layerfs_persistence::{PersistenceConfig, SqlitePersistenceProfile};
+use layerfs_vfs::ports::mount::Fence;
+use layerfs_winfsp::{
+    drive::DriveClaim,
+    mount::{self, StartFailure},
+    services::{Context, DrainError},
+};
+use std::{path::Path, sync::Arc, time::Duration};
+
+/// A conflict or a live handle leaves the disk available to its caller.
+#[derive(Debug)]
+pub enum Failure {
+    Busy,
+    Conflict,
+    Unknown,
+    Failed(&'static str),
+}
+use Failure::Failed;
+
+/// This is an explicit operation. Close, Flush and disconnect cannot publish.
+pub enum Publication {
+    Committed(CommitId),
+    Current(Option<CommitId>),
+}
+
+/// Field order also stops the dispatcher before dropping its dependencies
+/// when the foreground controller disappears. Only close can retire a file.
+pub struct Disk {
+    drive: mount::Mounted,
+    claim: DriveClaim,
+    bound: Arc<BoundWorkspace>,
+    owner: Owner,
+    template: WorkspaceFile,
+}
+
+fn stopped(err: DrainError) -> Failure {
+    match err {
+        DrainError::Busy => Failure::Busy,
+        DrainError::Stopped | DrainError::Retained => Failed("dispatcher custody"),
+    }
+}
+
+impl Disk {
+    /// Only a private local Store and a fresh, separate, private directory.
+    /// The caller sends existing binding material over its own pipe.
+    pub fn mount(
+        store: &Path,
+        scratch: &Path,
+        binding: &[u8],
+        cursor: [u8; 32],
+        branch: BranchId,
+        writable: bool,
+    ) -> Result<Self, Failure> {
+        kernel_guard::check(store).map_err(|_| Failed("Store admission"))?;
+        let claim = DriveClaim::acquire().map_err(|_| Failed("drive claim"))?;
+        let mut nonce = [0; 32];
+        layerfs_os::random::fill(&mut nonce).map_err(|_| Failed("Workspace identity"))?;
+        let workspace = WorkspaceId::from_authority(nonce).map_err(|_| Failed("Workspace ID"))?;
+        let config = PersistenceConfig::sqlite(store.to_owned())
+            .with_sqlite_profile(SqlitePersistenceProfile::Normal);
+        let opened = open_store_observed(config, binding, cursor, 1, 64 * 1024, Default::default())
+            .map_err(|_| Failed("open Store"))?;
+        opened
+            .prepare_mounts()
+            .map_err(|_| Failed("prepare Store"))?;
+        // Only namespace 1 can be bound in this process. Use a separate
+        // private slot for the closed template and witness its real identity.
+        let path = scratch.join("2.sqlite");
+        let slot = WorkspaceSlot::prepare(&path, 2).map_err(|_| Failed("template slot"))?;
+        let owner = Owner::start(
+            &path,
+            ProfileConfig::default(),
+            OwnerConfig { namespaces: 1 },
+        )
+        .map_err(|_| Failed("start overlay owner"))?;
+        let template = slot.bind().map_err(|_| Failed("template identity"))?;
+        let binding = opened
+            .store
+            .bind(owner.client(), BindRequest { workspace, branch })
+            .map_err(|_| Failed("bind Workspace"))?;
+        let bound = Arc::new(binding.workspace);
+        let root = bound
+            .operation()
+            .map_err(|_| Failed("Workspace operation"))?
+            .workspace()
+            .base()
+            .map_err(|_| Failed("Workspace base"))?
+            .root()
+            .root_inode()
+            .serial();
+        let token = owner
+            .client()
+            .kernel_mount(bound.route(), root)
+            .map_err(|_| Failed("kernel admission"))?;
+        let ports = Arc::new(Mounted(bound.clone()));
+        let context = if writable {
+            Context::new_writable(ports, Fence::default(), token)
+        } else {
+            Context::new(ports, Fence::default(), token)
+        };
+        let drive = match mount::start(&claim, context) {
+            Ok(mounted) => mounted,
+            Err(StartFailure::BeforeDispatcher(_)) => {
+                // No request reached the engine. Settle just this binding.
+                owner
+                    .client()
+                    .kernel_revoke(bound.route(), token)
+                    .map_err(|_| Failed("failed start revoke"))?;
+                Self::retire(bound, owner, template)?;
+                return Err(Failed("drive setup"));
+            }
+            Err(StartFailure::Dispatcher(_, _)) => return Err(Failed("dispatcher start")),
+        };
+        Ok(Self {
+            drive,
+            claim,
+            bound,
+            owner,
+            template,
+        })
+    }
+
+    pub fn point(&self) -> String {
+        self.claim.letter().point()
+    }
+
+    pub fn head(&self) -> Result<Option<CommitId>, Failure> {
+        self.bound
+            .snapshot()
+            .map(|s| s.branch.head_commit)
+            .map_err(|_| Failed("head"))
+    }
+
+    /// A successful WinFsp Create/Open owns an admission through Close
+    /// (including delayed and mapped writes), beyond Cleanup. The same gate
+    /// blocks new openings for this capture and install. Busy publishes nothing.
+    pub fn commit(&self) -> Result<Publication, Failure> {
+        if !self.drive.context().writable() {
+            return Err(Failed("readonly"));
+        }
+        let _pause = self
+            .drive
+            .context()
+            .prepare_unmount_within(Duration::from_secs(2))
+            .map_err(stopped)?;
+        let options = CommitOptions {
+            caller: Some("layerfs-service".to_owned()),
+            ..Default::default()
+        };
+        let outcome = self.bound.commit_captured(&options).map_err(|err| {
+            if err.uncertain() || !err.unpublished() {
+                Failure::Unknown
+            } else {
+                Failed("Commit")
+            }
+        })?;
+        match outcome.history {
+            Some(CommitOutcome::Committed { record, .. }) => Ok(Publication::Committed(record.id)),
+            Some(CommitOutcome::UpToDate { head, .. }) => Ok(Publication::Current(head)),
+            None => Err(Failure::Conflict),
+        }
+    }
+
+    /// Stop and verify the original dispatcher and letter before revocation.
+    /// A missing acknowledgement or uncertain ownership never authorizes cleanup.
+    /// Busy returns the original disk. In particular, dropping a transient
+    /// error must never shut down a disk that still has a writer.
+    pub fn close(self) -> Result<Option<Self>, Failure> {
+        let drain = self
+            .drive
+            .context()
+            .prepare_unmount_within(Duration::from_secs(3))
+            .and_then(|check| check.seal());
+        if matches!(drain, Err(DrainError::Busy)) {
+            return Ok(Some(self));
+        }
+        drain.map_err(stopped)?;
+        let context = self.drive.shutdown();
+        if !context.stopped_normally() || !context.retained_failures().is_empty() {
+            return Err(Failed("dispatcher stop"));
+        }
+        self.claim
+            .letter()
+            .check_unmapped()
+            .map_err(|_| Failed("drive release"))?;
+        self.owner
+            .client()
+            .kernel_revoke(self.bound.route(), context.mount)
+            .map_err(|_| Failed("kernel revoke"))?;
+        drop(context);
+        Self::retire(self.bound, self.owner, self.template)?;
+        Ok(None)
+    }
+
+    fn retire(
+        bound: Arc<BoundWorkspace>,
+        owner: Owner,
+        template: WorkspaceFile,
+    ) -> Result<(), Failure> {
+        let namespace = bound.route().namespace();
+        if bound.broken().is_some() {
+            return Err(Failed("broken Workspace"));
+        }
+        bound.close().map_err(|_| Failed("Workspace close"))?;
+        drop(bound);
+        owner
+            .client()
+            .retire_namespace(namespace)
+            .map_err(|_| Failed("Workspace retirement"))?;
+        owner.stop().map_err(|_| Failed("owner shutdown"))?;
+        template
+            .remove_after_close()
+            .map_err(|_| Failed("template retirement"))
+    }
+}

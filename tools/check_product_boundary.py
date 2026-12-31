@@ -122,7 +122,9 @@ AI_AUTHOR = "AI author: a commit's author is a person (owner, 2026-12-06)"
 UNSAFE_AUDITED_MODULE = {
     "layerfs-storage": ("src/encoding/codec.rs",),
     "layerfs-persistence": ("src/backend/sqlite/lifecycle/file_control.rs",),
+    "layerfs-winfsp": ("src/ffi.rs", "src/callbacks.rs", "src/mount.rs", "src/drive.rs"),
     "layerfs-os": (
+        "src/windows_store/native.rs",
         "src/process/darwin.rs",
         "src/process/inherit.rs",
         "src/process/exit_on.rs",
@@ -140,6 +142,7 @@ UNSAFE_FREE_CRATES = (
     "layerfs-protocol",
     "layerfs-fuse",
     "layerfs-nfs",
+    "layerfs-service",
     "layerfs-daemon",
     "layerfs-api",
     "layerfs-cli",
@@ -162,6 +165,8 @@ UNSAFE_ROOT_ATTR = {
     "layerfs-os": "#![deny(unsafe_code)]",
     "layerfs-fuse": "#![forbid(unsafe_code)]",
     "layerfs-nfs": "#![forbid(unsafe_code)]",
+    "layerfs-service": "#![forbid(unsafe_code)]",
+    "layerfs-winfsp": "#![deny(unsafe_code)]",
     "layerfs-daemon": "#![forbid(unsafe_code)]",
     "layerfs-api": "#![forbid(unsafe_code)]",
     "layerfs-cli": "#![forbid(unsafe_code)]",
@@ -220,7 +225,10 @@ ALLOWED_DEPENDENCIES = {
     },
     # Concrete Store open/install belongs to application composition. The
     # provider-independent daemon store/ subtree has a narrower source boundary.
+    "layerfs-winfsp": {"layerfs-content", "layerfs-overlay", "layerfs-vfs"},
+    "layerfs-service": {"layerfs-history", "layerfs-daemon"},
     "layerfs-daemon": {
+        "layerfs-winfsp",
         "layerfs-overlay",
         "layerfs-vfs",
         "layerfs-store-service",
@@ -330,6 +338,8 @@ LAYER = {
     "layerfs-protocol": ENGINE,
     "layerfs-os": ENGINE,
     "layerfs-daemon": ENGINE,
+    "layerfs-service": ENGINE,
+    "layerfs-winfsp": ENGINE,
     "layerfs-fuse": ENGINE,
     "layerfs-nfs": ENGINE,
     "layerfs-overlay": ENGINE,
@@ -403,6 +413,8 @@ ENGINES_AND_CLUSTER2 = {
     "layerfs-store-service",
     "layerfs-fuse",
     "layerfs-nfs",
+    "layerfs-service",
+    "layerfs-winfsp",
     "layerfs-daemon",
     "layerfs-protocol",
     "layerfs-os",
@@ -763,9 +775,75 @@ def unsafe_violations(path, source):
         return found
     relative = Path(*path.parts[path.parts.index("src") :])
     code = "\n".join(line.split("//", 1)[0] for line in source.splitlines())
-    if UNSAFE.search(code) and (crate in UNSAFE_FREE_CRATES or str(relative) not in UNSAFE_AUDITED_MODULE[crate]):
+    if UNSAFE.search(code) and (crate in UNSAFE_FREE_CRATES or relative.as_posix() not in UNSAFE_AUDITED_MODULE[crate]):
         found.append((1, "unsafe outside the audited module boundary; see core/AGENTS.md"))
-    if relative == Path("src/lib.rs") and UNSAFE_ROOT_ATTR[crate] not in source:
+    if crate == "layerfs-os" and relative.as_posix() == "src/windows_store/native.rs":
+        # NTFS admission, fixed writer lock and the sole approved
+        # disposition class on the terminal Workspace file handle.
+        permitted = {
+            "GetDriveTypeW",
+            "GetVolumeInformationByHandleW",
+            "GetFinalPathNameByHandleW",
+            "GetFileInformationByHandle",
+            "SetFileInformationByHandle",
+            "GetKernelObjectSecurity",
+            "GetTokenInformation",
+            "LockFileEx",
+            "UnlockFileEx",
+        }
+        compact = "".join(code.split())
+        externs = re.findall(r'unsafeextern"system"\{([^{}]*)\}', compact)
+        names = [name for block in externs for name in re.findall(r"fn(\w+)\(", block)]
+        if (
+            len(externs) != 2
+            or len(names) != len(permitted)
+            or set(names) != permitted
+            or any(len(re.findall(r"\b" + name + r"\s*\(", code)) != 2 for name in permitted)
+            or compact.count("extern") != 2
+            or compact.count("unsafe") != 11
+            or "fnSetFileInformationByHandle(file:Handle,class:i32,info:*constu8,size:u32)->i32;"
+            not in compact.replace(",)", ")")
+            or (
+                "pub(super)fndispose(file:&File)->io::Result<()>{constFILE_DISPOSITION_INFO:i32=4;letdelete:u8=1;"
+                "check(unsafe{SetFileInformationByHandle(file.as_raw_handle(),FILE_DISPOSITION_INFO,&delete,1)})}"
+            )
+            not in compact.replace(",)", ")")
+            or compact.count("#[link(") != 2
+            or '#[link(name="kernel32")]' not in compact
+            or '#[link(name="advapi32")]' not in compact
+            or "letcurrent=(-4isize)asHandle;" not in compact
+            or "GetTokenInformation(current,1,buffer.as_mut_ptr().cast()," not in compact
+            or "constOWNER_AND_DACL:u32=1|4;" not in compact
+            or "GetKernelObjectSecurity(file.as_raw_handle(),OWNER_AND_DACL," not in compact
+            or "low:0,high:1<<28," not in compact
+            or "LockFileEx(raw,EXCLUSIVE|ifwait{0}else{FAIL_IMMEDIATELY},0,1,0,&mutpos" not in compact
+            or "UnlockFileEx(raw,0,1,0,&mutpos" not in compact
+        ):
+            found.append(
+                (1, "Windows NTFS permits reviewed identity checks, fixed lock and Workspace disposition only")
+            )
+    if (
+        crate == "layerfs-winfsp"
+        and relative.as_posix() != "src/ffi.rs"
+        and (re.search(r'\bextern\s*(?:"[^"]*"\s*)?\{', code) or "#[link(" in code)
+    ):
+        found.append((1, "WinFsp imports belong only in src/ffi.rs"))
+    if crate == "layerfs-winfsp" and relative.as_posix() == "src/ffi.rs":
+        allowed = {
+            "FspFileSystemCreate",
+            "FspFileSystemDelete",
+            "FspFileSystemRemoveMountPoint",
+            "FspFileSystemSetMountPoint",
+            "FspFileSystemStartDispatcher",
+            "FspFileSystemStopDispatcher",
+            "GetLogicalDrives",
+            "QueryDosDeviceW",
+        }
+        names = re.findall(r"\bfn\s+(\w+)\s*\(", code)
+        if set(names) != allowed or len(names) != len(allowed):
+            found.append((1, "WinFsp imports are limited to disk lifecycle and drive queries"))
+    entry = "src/main.rs" if crate == "layerfs-service" else "src/lib.rs"
+    if relative.as_posix() == entry and UNSAFE_ROOT_ATTR[crate] not in source:
         found.append((1, f"crate root must declare {UNSAFE_ROOT_ATTR[crate]}"))
     return found
 
@@ -1945,7 +2023,7 @@ def main():
             print(f"{root_manifest.relative_to(root)}:{line}: {reason}")
             failures += 1
     parsed = {
-        str(path.relative_to(root)): tomllib.loads(path.read_text()) for path in manifests | {root / "Cargo.toml"}
+        path.relative_to(root).as_posix(): tomllib.loads(path.read_text()) for path in manifests | {root / "Cargo.toml"}
     }
     config = root / ".cargo/config.toml"
     config = tomllib.loads(config.read_text()) if config.is_file() else {}

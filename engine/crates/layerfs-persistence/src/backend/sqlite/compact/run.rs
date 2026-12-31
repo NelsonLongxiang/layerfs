@@ -1,5 +1,6 @@
 //! `SqliteHandles` compaction: the §7 orchestration (mark, build, verify, install).
 
+#[cfg(unix)]
 use super::build::{build, live_page_metrics, BuildInput};
 use super::install::{
     abort_before_install, abort_run, install_fence, prepare_target, prepare_working_rows, settle,

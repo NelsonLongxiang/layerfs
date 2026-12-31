@@ -702,6 +702,7 @@ dependencies = [
  "layerfs-store-service",
  "layerfs-telemetry",
  "layerfs-vfs",
+ "layerfs-winfsp",
  "nix",
  "postgres",
  "rusqlite",
@@ -806,6 +807,7 @@ dependencies = [
 name = "layerfs-os"
 version = "2.0.1"
 dependencies = [
+ "getrandom 0.2.17",
  "nix",
 ]
 
@@ -890,6 +892,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "layerfs-service"
+version = "2.0.1"
+dependencies = [
+ "layerfs-content",
+ "layerfs-daemon",
+ "layerfs-history",
+ "layerfs-os",
+ "layerfs-overlay",
+ "layerfs-persistence",
+ "layerfs-project",
+ "layerfs-storage",
+ "layerfs-telemetry",
+ "layerfs-vfs",
+]
+
+[[package]]
 name = "layerfs-storage"
 version = "2.0.1"
 dependencies = [
@@ -957,6 +975,15 @@ dependencies = [
  "layerfs-overlay",
  "layerfs-store-service",
  "layerfs-telemetry",
+]
+
+[[package]]
+name = "layerfs-winfsp"
+version = "2.0.1"
+dependencies = [
+ "layerfs-content",
+ "layerfs-overlay",
+ "layerfs-vfs",
 ]
 
 [[package]]

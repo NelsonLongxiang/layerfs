@@ -1,4 +1,4 @@
-//! Linux PID namespace identity.
+//! Process namespace identity. Only Linux exposes the namespace inode.
 
 /// This process's PID namespace inode, if the kernel provides it.
 pub fn pid_namespace() -> Option<u64> {

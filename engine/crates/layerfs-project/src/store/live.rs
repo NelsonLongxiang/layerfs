@@ -49,6 +49,7 @@ pub struct CreateRequest {
 #[derive(Debug)]
 pub struct AddRequest {
     /// Complete source directory, with no Git-ignore filtering.
+    /// Windows requires a separate local NTFS tree of supported entries.
     pub source: PathBuf,
     /// The live Store: a SQLite file with the explicit Normal profile,
     /// or a PostgreSQL schema ([`StoreSelection::Postgres`]).
@@ -139,6 +140,31 @@ pub(crate) fn add(
     add_with_stop(request, None, timer, counters)
 }
 
+/// A host without the import metadata contract must refuse before opening
+/// a live Store, registering acquisition or inspecting the source.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn add_with_stop(
+    request: AddRequest,
+    stop: Option<Arc<AtomicBool>>,
+    _timer: &TimingScope<'_, Active>,
+    _counters: Arc<InitCounters>,
+) -> Result<AddedProject, Box<AddFailure>> {
+    let error = if stop
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        InitError::History(HistoryError::Stopped)
+    } else {
+        InitError::Project(ProjectError::Unsupported)
+    };
+    Err(Box::new(AddFailure {
+        request,
+        error,
+        initialized: None,
+    }))
+}
+
+#[cfg(any(unix, windows))]
 pub(crate) fn add_with_stop(
     request: AddRequest,
     stop: Option<Arc<AtomicBool>>,
@@ -154,6 +180,8 @@ pub(crate) fn add_with_stop(
             return Err(InitError::History(HistoryError::Stopped));
         }
         normal_profile(&request.store)?;
+        #[cfg(windows)]
+        let source = crate::import::windows::Source::open(&request).map_err(InitError::Project)?;
         let handles = Opened::writable(&request.store, &request.binding, request.cursor_key)?;
         let history = handles.history();
         // A held name (live, retired or deleted) is refused before the folder
@@ -169,6 +197,20 @@ pub(crate) fn add_with_stop(
         {
             return Err(InitError::NameTaken(Box::new(state)));
         }
+        #[cfg(windows)]
+        {
+            // A new session has no operation of its own. An entry in this
+            // bounded page might be live. Refuse without claiming or
+            // discarding it. This also refuses a pre-acquisition schema.
+            if !handles
+                .acquisition()
+                .abandoned(None, 1)
+                .map_err(|e| refused_acquisition(ProjectError::Acquisition(e)))?
+                .is_empty()
+            {
+                return Err(InitError::Busy);
+            }
+        }
         let storage = Storage::new(handles.storage()).map_err(InitError::Storage)?;
         let (imported, branch) = crate::init::import(
             &storage,
@@ -182,7 +224,10 @@ pub(crate) fn add_with_stop(
                 deadline: request.deadline,
             },
             crate::init::ImportControl {
+                #[cfg(unix)]
                 user: request.commands,
+                #[cfg(windows)]
+                source,
                 stop,
             },
             timer,

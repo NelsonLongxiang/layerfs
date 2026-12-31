@@ -64,11 +64,19 @@ pub(crate) fn start(path: &Path, profile: ProfileConfig, config: OwnerConfig) ->
         reported = true;
         let db = created.result.map_err(OwnerError::Overlay)?;
         let actual = db.profile().clone();
+        #[cfg(not(windows))]
         let allocation = db.allocation().map_err(OwnerError::Overlay)?;
+        #[cfg(not(windows))]
+        let template_bytes = allocation.logical_bytes;
+        #[cfg(windows)]
+        let template_bytes = db.logical_bytes().map_err(OwnerError::Overlay)?;
         let receipt = Arc::get_mut(&mut startup).expect("unshared startup receipt");
         receipt.sql = db.diagnostics();
         receipt.allocation = db.allocation_work();
-        receipt.allocation_state = Some(Ok(allocation));
+        #[cfg(not(windows))]
+        {
+            receipt.allocation_state = Some(Ok(allocation));
+        }
         let template_file = db.close_database_file().map_err(OwnerError::Overlay)?;
         let template_origin = template_file.allocation_work();
         let reclaimer = Reclaimer::start().map_err(OwnerError::Io)?;
@@ -77,7 +85,7 @@ pub(crate) fn start(path: &Path, profile: ProfileConfig, config: OwnerConfig) ->
             template: path.to_owned(),
             profile,
             config,
-            template_bytes: allocation.logical_bytes,
+            template_bytes,
             template_file: Mutex::new(template_file),
             template_origin,
             state: Mutex::new(State {
@@ -108,6 +116,7 @@ pub(crate) fn start(path: &Path, profile: ProfileConfig, config: OwnerConfig) ->
 
 /// Deletes the file of an open that failed with `cause`: nothing uses it.
 /// False when a file stays: `path` was taken before, or the deletion failed.
+#[cfg(not(windows))]
 fn remove_unopened(path: &Path, cause: &OwnerError) -> bool {
     use std::io::ErrorKind;
     let taken = matches!(cause, OwnerError::Overlay(OverlayError::Io(error))
@@ -119,6 +128,13 @@ fn remove_unopened(path: &Path, cause: &OwnerError) -> bool {
                 _ => Err(error),
             })
             .is_ok()
+}
+
+// On Windows even a path rejected before create can name a pre-existing
+// stream. Without a verified handle an error cannot confer deletion rights.
+#[cfg(windows)]
+fn remove_unopened(_path: &Path, _cause: &OwnerError) -> bool {
+    false
 }
 
 impl Workspaces {
@@ -137,12 +153,24 @@ impl Workspaces {
                 .as_ref()
                 .map(Owner::client)
                 .ok_or(OwnerError::Stopped),
-            _ => Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Stale)),
+            _ => Err(OwnerError::Overlay(OverlayError::Stale)),
         }
     }
     /// A refused close or unlink retains its slot and original file custody.
     /// Only proven deletion can answer Gone for an admitted Workspace.
     fn fail(&self, namespace: i64, cause: OwnerError) -> OwnerError {
+        // The independent Windows launcher can exit while this service
+        // still owns a binding. Losing its stderr reader must not unwind
+        // Backing::drop or interrupt recording retained file custody.
+        #[cfg(windows)]
+        {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "LAYERFS_OVERLAY_KEPT namespace {namespace}: {cause}"
+            );
+        }
+        #[cfg(not(windows))]
         eprintln!("LAYERFS_OVERLAY_KEPT namespace {namespace}: {cause}");
         let cause = Arc::new(cause);
         if let Ok(mut state) = self.state.lock() {
@@ -156,8 +184,8 @@ impl Workspaces {
         }
         OwnerError::Retained(cause)
     }
-    /// The failure of an open whose namespace nobody has seen: its file is
-    /// deleted and its slot free again. A file that stays is logged (`fail`).
+    /// No route was issued. Log retained files, including all failed
+    /// Windows opens, without adopting a name that may predate the call.
     fn unopened(&self, namespace: i64, path: &Path, cause: OwnerError) -> OwnerError {
         if !remove_unopened(path, &cause) {
             return self.fail(namespace, cause);
@@ -169,20 +197,23 @@ impl Workspaces {
     }
     pub(super) fn open(self: &Arc<Self>, incarnation: [u8; 32]) -> Result<OwnerClient, OwnerError> {
         if incarnation == [0; 32] {
-            return Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Invalid(
+            return Err(OwnerError::Overlay(OverlayError::Invalid(
                 "zero incarnation",
             )));
         }
-        let physical = self
-            .template_file
-            .lock()
-            .map_err(|_| OwnerError::Stopped)?
-            .allocation()
-            .map_err(OwnerError::Overlay)?;
-        if physical.logical_bytes != self.template_bytes {
-            return Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Invalid(
-                "template size",
-            )));
+        let bytes = {
+            let file = self.template_file.lock().map_err(|_| OwnerError::Stopped)?;
+            #[cfg(windows)]
+            let bytes = file.logical_bytes().map_err(OwnerError::Overlay)?;
+            #[cfg(not(windows))]
+            let bytes = file
+                .allocation()
+                .map_err(OwnerError::Overlay)?
+                .logical_bytes;
+            bytes
+        };
+        if bytes != self.template_bytes {
+            return Err(OwnerError::Overlay(OverlayError::Invalid("template size")));
         }
         let namespace = {
             let mut state = self.state.lock().map_err(|_| OwnerError::Stopped)?;
@@ -200,7 +231,7 @@ impl Workspaces {
                     ..
                 } => *stored == incarnation,
             }) {
-                return Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Invalid(
+                return Err(OwnerError::Overlay(OverlayError::Invalid(
                     "duplicate incarnation",
                 )));
             }
@@ -219,14 +250,25 @@ impl Workspaces {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(format!("{namespace}.sqlite"));
+        // Pin an unused private name before the Overlay's create_new.
+        // No failed open, template or previous service file can be bound.
+        #[cfg(windows)]
+        let slot = layerfs_os::windows_store::WorkspaceSlot::prepare(&path, namespace)
+            .map_err(|cause| self.unopened(namespace, &path, OwnerError::Io(cause)))?;
         let shared = Arc::new(Shared::new(namespace, self.reclaimer.clone()));
         let owner =
             match Owner::start_copy(&path, &self.template, self.profile, shared.clone()).result {
                 Ok(owner) => owner,
                 Err(cause) => return Err(self.unopened(namespace, &path, cause)),
             };
-        let backing = match Backing::new(path.clone(), namespace, incarnation, Arc::downgrade(self))
-        {
+        let backing = match Backing::new(
+            path.clone(),
+            namespace,
+            incarnation,
+            Arc::downgrade(self),
+            #[cfg(windows)]
+            slot,
+        ) {
             Ok(backing) => Arc::new(backing),
             Err(cause) => {
                 drop(owner);
@@ -262,7 +304,7 @@ impl Workspaces {
             return Err(OwnerError::Stopped);
         }
         if namespace <= 0 || namespace >= state.next || incarnation == [0; 32] {
-            return Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Stale));
+            return Err(OwnerError::Overlay(OverlayError::Stale));
         }
         match state.slots.get(&namespace) {
             Some(Slot::Live {
@@ -283,7 +325,7 @@ impl Workspaces {
                 None => Ok(CleanupTarget::Queued),
             },
             None => Ok(CleanupTarget::Gone),
-            _ => Err(OwnerError::Overlay(layerfs_overlay::OverlayError::Stale)),
+            _ => Err(OwnerError::Overlay(OverlayError::Stale)),
         }
     }
     fn clients(&self) -> Result<Vec<OwnerClient>, OwnerError> {
@@ -322,9 +364,7 @@ impl Workspaces {
         );
         Ok(total)
     }
-    pub fn maintenance_failure(
-        &self,
-    ) -> Result<Option<Arc<layerfs_overlay::OverlayError>>, OwnerError> {
+    pub fn maintenance_failure(&self) -> Result<Option<Arc<OverlayError>>, OwnerError> {
         for client in self.clients()? {
             if let Some(cause) = client.maintenance_failure()? {
                 return Ok(Some(cause));
@@ -335,7 +375,11 @@ impl Workspaces {
     pub fn retire(&self, namespace: i64) -> Result<(), OwnerError> {
         self.retire_with(namespace, true)
     }
-    fn retire_with(&self, namespace: i64, terminal: bool) -> Result<(), OwnerError> {
+    pub(in crate::workspace::owner) fn retire_with(
+        &self,
+        namespace: i64,
+        terminal: bool,
+    ) -> Result<(), OwnerError> {
         let owner = {
             let mut state = self.state.lock().map_err(|_| OwnerError::Stopped)?;
             let Some(Slot::Live { owner, incarnation }) = state.slots.get(&namespace) else {
@@ -361,11 +405,27 @@ impl Workspaces {
         if terminal {
             let shared = client.connection()?;
             let state = shared.state.lock().map_err(|_| OwnerError::Stopped)?;
-            state
-                .backing
-                .as_ref()
-                .ok_or(OwnerError::Stopped)?
-                .terminal();
+            let backing = state.backing.as_ref().ok_or(OwnerError::Stopped)?;
+            #[cfg(windows)]
+            {
+                // A shutdown, a broken connection or an unfinished logical
+                // close cannot be converted into a successful unmount.
+                if shared.broken.get().is_none()
+                    && state.db.as_ref().is_some_and(|db| {
+                        matches!(
+                            db.cleanup_state(),
+                            Ok(layerfs_overlay::CleanupState::Queued)
+                        )
+                    })
+                {
+                    backing.terminal();
+                } else {
+                    drop(state);
+                    self.fail(namespace, OwnerError::InvalidAdmission);
+                }
+            }
+            #[cfg(not(windows))]
+            backing.terminal();
         }
         let result = owner.stop();
         let mut observed = client.diagnostics()?;
@@ -380,12 +440,7 @@ impl Workspaces {
             Err(cause) => Err(self.fail(namespace, cause)),
         }
     }
-    pub fn deleted(
-        &self,
-        namespace: i64,
-        incarnation: [u8; 32],
-        result: Result<(), (std::io::Error, std::fs::File)>,
-    ) {
+    pub fn deleted(&self, namespace: i64, incarnation: [u8; 32], result: Result<(), OwnerError>) {
         match result {
             Ok(()) => {
                 if let Ok(mut state) = self.state.lock() {
@@ -400,8 +455,8 @@ impl Workspaces {
                         state.retired.closed_namespaces.saturating_add(1);
                 }
             }
-            Err((cause, backing)) => {
-                self.fail(namespace, OwnerError::Deletion { cause, backing });
+            Err(cause) => {
+                self.fail(namespace, cause);
             }
         }
     }
