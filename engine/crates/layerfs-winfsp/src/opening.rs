@@ -110,10 +110,10 @@ impl Access {
         const FILE_OPEN_NO_RECALL: u32 = 0x40_0000;
         const ALLOWED: u32 =
             1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x800 | 0x4000 | 0x20_0000 | FILE_OPEN_NO_RECALL;
-        if options & !ALLOWED != 0
-            || granted & UNSUPPORTED != 0
-            || (!context.writable() && granted & WRITE_RIGHTS != 0)
-        {
+        if !context.writable() && granted & WRITE_RIGHTS != 0 {
+            return Err(Refusal::NotPermitted);
+        }
+        if options & !ALLOWED != 0 || granted & UNSUPPORTED != 0 {
             return Err(Refusal::Unsupported);
         }
         if options & 1 != 0 && options & 0x40 != 0 {

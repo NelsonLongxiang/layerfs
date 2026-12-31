@@ -10,6 +10,24 @@ The `workspace` calls: list mounted Workspaces, mount a Branch as a writable tre
 | Runs by default | records in the caller's process; `mount`, `commit`, `unmount`, `status` reach the Sandbox's daemon through its machine (this process or its worker); `exec` and `cancel` run in the Sandbox's runtime on its machine, never in the daemon. `list` reads Workspace records and asks no daemon |
 | Design | [Sandboxes: daemon channel and exec](../../control/sandboxes/daemon-channel-and-exec.md), [Engine: daemon](../../engine/daemon/README.md), [Commit](../../engine/commit/README.md), [Workspace flow](../../flows/workspace.md), [Commit flow](../../flows/commit.md) |
 
+## Windows WinFsp subset
+
+The [x64 Windows preview](../front-ends/README.md#windows-winfsp-preview)
+uses its own [Workspace entries](../../../../api/crates/layerfs-api/src/families/windows/workspace).
+Only these four operations are available. The examples below this section
+describe the Unix table.
+
+| Call | Windows contract |
+| --- | --- |
+| `mount(project, branch, {host: true, writable?})` | A task Branch gets one drive. Returns `workspace` as `host:<id>`, `path` as a drive root, the base `commit` and `read_only`. Omit `writable` for a read-only disk. |
+| `status(workspace)` | Ask that service for its live binding. `detail` includes `pid`, `root` and Branch. |
+| `commit(workspace, {message?, attempt?})` | Publish once. The optional 32-digit hexadecimal attempt supports `commit.get` after a lost answer. An unchanged disk returns its existing head or base Layer. |
+| `unmount(workspace)` | Terminal release discards unpublished edits. Only a confirmed release answers `unmounted`. |
+
+Close open files and mappings before Commit or unmount. `Busy` retains
+the disk. Both front ends can use the returned Workspace under the same
+Windows account and root. Do not put a drive path in the Workspace field.
+
 ## Calls
 
 ```text

@@ -16,6 +16,19 @@ use super::Context;
 use layerfs_home::reply::outcome::Outcome;
 use layerfs_protocol::sdk::SdkValue;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    Direct,
+    Host,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cancellation {
+    Immediate,
+    Cooperative,
+    Cancellable,
+}
+
 /// What one argument accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

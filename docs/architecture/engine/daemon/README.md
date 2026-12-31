@@ -13,10 +13,11 @@ The Workspace daemon process: it opens the global Store, owns every mounted Work
 | Used by | [Control: Sandboxes](../../control/sandboxes/README.md) (launches it, holds the controller key), [Control: Doctor](../../control/doctor/README.md) |
 | Flows | [A Workspace session](../../flows/workspace.md), [A Commit](../../flows/commit.md), [Project Init](../../flows/init.md) |
 
-For x64 Windows the separate [WinFsp foreground entry](../kernel-routes/README.md#native-windows-via-winfsp)
-binds one Workspace over the same owner and Commit ports. It is opt-in
-and has its own private controller pipes. The standard launch and wire
-described below are unchanged.
+On Windows x64 [layerfs-service](../kernel-routes/README.md#native-windows-via-winfsp)
+owns one disk until terminal release. The independent CLI and Node SDK use
+the [private Windows control route](../../control/README.md#windows-winfsp-control).
+The original foreground test pipes still select the same disk owner.
+The following sections describe the Unix daemon.
 
 ## Picture
 

@@ -93,7 +93,7 @@ pub fn settle<E: Entity>(
     let Some(read) = entity.read()? else {
         return Ok(None);
     };
-    let Some(op) = entity.op(&read).filter(|op| !op.owner_alive()) else {
+    let Some(op) = entity.op(&read).filter(|op| op.owner_gone()) else {
         return Ok(Some(read));
     };
     let change = match entity.decide(&read, &op, reach)? {

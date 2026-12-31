@@ -16,6 +16,7 @@
 //! This is the protocol and its client; the worker's server, which runs
 //! every entity's operations, is `layerfs-api` `worker::serve`
 //! (layerfs-project#104; #828).
+#[cfg(unix)]
 pub mod accept;
 pub(crate) mod guest;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -30,7 +31,7 @@ pub use guest::diagnostic::{diagnostic_connect, DiagnosticOperation, DiagnosticW
 pub use guest::frame::{
     frame_bytes, read_frame, read_frame_within, write_frame, ATTACHED, MAX_FRAME, MAX_HELLO,
 };
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub(crate) use guest::hello::sealed_hash;
 pub use guest::hello::{is_mismatch, other_build, replace_with, Hello, PROTOCOL};
 pub use guest::observation::{ReadCause, ReadFailure};

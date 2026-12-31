@@ -265,7 +265,7 @@ pub unsafe extern "C" fn overwrite(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     if file.is_null() || info.is_null() {
         return STATUS_INVALID_PARAMETER;
@@ -313,7 +313,7 @@ pub unsafe extern "C" fn write(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     if file_info.is_null() || length as usize > isize::MAX as usize {
         return STATUS_INVALID_PARAMETER;
@@ -379,7 +379,7 @@ pub unsafe extern "C" fn flush(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     let handle = unsafe { file.cast::<crate::handles::Handle>().as_ref() };
     if handle.is_some() && file_info.is_null() {
@@ -410,7 +410,7 @@ pub unsafe extern "C" fn set_file_size(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     if file.is_null() || file_info.is_null() {
         return STATUS_INVALID_PARAMETER;
@@ -451,7 +451,7 @@ pub unsafe extern "C" fn set_delete(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     let Some(handle) = (unsafe { file.cast::<crate::handles::Handle>().as_ref() }) else {
         return STATUS_INVALID_PARAMETER;
@@ -533,7 +533,7 @@ pub unsafe extern "C" fn create(
     // WinFsp constructs an open descriptor even for an ordinary create.
     // It owns that memory. This volume does not advertise PersistentAcls.
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     let name = match unsafe { checked_path(file_name) } {
         Ok(name) => name,
@@ -600,7 +600,7 @@ pub unsafe extern "C" fn rename(
         return STATUS_INVALID_PARAMETER;
     };
     if !context.writable() {
-        return STATUS_NOT_SUPPORTED;
+        return STATUS_ACCESS_DENIED;
     }
     let Some(handle) = (unsafe { file.cast::<crate::handles::Handle>().as_ref() }) else {
         return STATUS_INVALID_PARAMETER;

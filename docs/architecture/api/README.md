@@ -13,6 +13,10 @@ The public surface: the `layerfs-api` call table with its one dispatcher, and th
 | Used by | programs, shells and agents |
 | Flows | [A call, end to end](../flows/call.md) |
 
+The [Windows WinFsp preview](front-ends/README.md#windows-winfsp-preview)
+selects a [ten-entry table](../../../api/crates/layerfs-api/src/families/windows/mod.rs)
+for both clients. The full table described here applies to Unix.
+
 ## Picture
 
 ```text

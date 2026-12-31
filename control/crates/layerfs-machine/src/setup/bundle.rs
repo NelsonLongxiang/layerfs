@@ -15,7 +15,7 @@
 //! sealed bundle beside it, [`in_build_folder`]) runs that build and
 //! ignores the setting, so one left in a shell from an older build never
 //! makes a CLI start that build's workers or daemon (dsh-layerfs#92).
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 use crate::platform::Bundle;
 use layerfs_home::reply::outcome::refused;
 use layerfs_protocol::sdk::SdkRefusal;
@@ -180,14 +180,14 @@ pub fn host_daemon_place() -> Result<(PathBuf, &'static str), SdkRefusal> {
 
 /// The commit this build was compiled from, as the build tools name it
 /// (`LAYERFS_BUILD_COMMIT`); `None` when they named none.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 fn build_commit() -> Option<&'static str> {
     option_env!("LAYERFS_BUILD_COMMIT")
         .filter(|commit| commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// How a build gets its bundle where `source` says it was looked for.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 fn how_placed(source: &str) -> &'static str {
     match source {
         FROM_BUILD => "the build folder `LAYERFS_BUILD` names holds it as `bundle/linux-<arch>/` (`python3 tools/linux_bundle.py seal --dest <that folder>` seals one there)",
@@ -199,7 +199,7 @@ fn how_placed(source: &str) -> &'static str {
 /// and how a build puts it there. One sealed from another commit is
 /// refused `Unavailable`: a worker started from it would run another
 /// build than this CLI (one root, builds beside their CLI, §3.3).
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub fn bundle() -> Result<Bundle, SdkRefusal> {
     let (dir, source) = bundle_place()?;
     let hash = crate::route::sealed_hash(&dir)?.ok_or_else(|| {
@@ -282,7 +282,7 @@ pub fn cache_root() -> Result<PathBuf, SdkRefusal> {
 /// A locally prepared, provider-specific OS image for this Sandbox content.
 /// Preparation is explicit; an absent mapping keeps the provider's stock image.
 /// An invalid or incompatible mapping is refused rather than silently bypassed.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub fn prepared_os_image(
     kind: crate::platform::Platform,
     bundle: &Bundle,

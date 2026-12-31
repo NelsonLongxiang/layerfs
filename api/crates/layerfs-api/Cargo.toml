@@ -15,7 +15,6 @@ layerfs-machine = { path = "../../../control/crates/layerfs-machine" }
 layerfs-store = { path = "../../../control/crates/layerfs-store" }
 # Also the permanent platform restrictions the call machinery checks before
 # any effect (`calls/platform_policy.rs`), in every build (layerfs-project#107).
-layerfs-sandbox = { path = "../../../control/crates/layerfs-sandbox" }
 # The Workspace calls (#828).
 layerfs-workspace = { path = "../../../control/crates/layerfs-workspace" }
 # The guest worker's server (`worker/`, #828): its Store operations run under
@@ -37,6 +36,9 @@ tls = ["layerfs-inspect/tls"]
 # The machine calls (2.0, #533): host builds only. The guest worker is built
 # without it, so no machine adapter runs inside a machine.
 machine = ["layerfs-inspect/machine", "layerfs-machine/machine", "layerfs-sandbox/machine", "layerfs-store/machine", "layerfs-workspace/machine"]
+
+[target.'cfg(not(windows))'.dependencies]
+layerfs-sandbox = { path = "../../../control/crates/layerfs-sandbox" }
 
 [dev-dependencies]
 nix = { version = "=0.31.3", features = ["fs", "user", "process"] }

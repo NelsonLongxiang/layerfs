@@ -95,6 +95,8 @@ Sandbox, use [`sandbox.files`](../docs/architecture/api/sdk/sandbox.md#sandboxfi
 with the Sandbox name and the returned path to read text. Pass each
 `next_byte_offset` as `byte_offset` on the next call until no offset remains.
 
+For Windows x64, use the [WinFsp build and CLI/Node walkthrough](../docs/architecture/api/front-ends/README.md#windows-winfsp-preview).
+
 ## Builds
 
 Run `npm --prefix api run build:native` on the macOS/Linux host that loads the

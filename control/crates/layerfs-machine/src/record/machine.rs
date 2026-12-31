@@ -10,7 +10,9 @@
 //! the `machine` feature too (the guest worker reads its own `native` and
 //! `docker` records); the platform and the summary need the adapters.
 use layerfs_home::disk::{self, paths, read_record, with_field, write_entity};
-use layerfs_home::record::intent::{self, Op, Standing, LAST_OP};
+#[cfg(unix)]
+use layerfs_home::record::intent::Standing;
+use layerfs_home::record::intent::{self, Op, LAST_OP};
 use layerfs_home::reply::outcome::{refused, shell_word, with_fix};
 use layerfs_protocol::sdk::{SdkRefusal, SdkValue};
 use std::path::Path;
@@ -324,6 +326,7 @@ impl MachineRecord {
     /// `create` or `remove` sits on the record (the caller settles it before
     /// reading the record or taking the home lock). A dead `start` or `stop`
     /// does not block and settles on the next write.
+    #[cfg(unix)]
     pub fn not_held(&self) -> Result<()> {
         match self.op() {
             Some(op) if !op.owner_alive() && matches!(op.name(), START | STOP) => Ok(()),
@@ -334,6 +337,7 @@ impl MachineRecord {
 
     /// Refuses only while a live process holds the machine (`Busy`): what
     /// a remove, which clears an unresolved intent, checks.
+    #[cfg(unix)]
     pub fn not_running(&self) -> Result<()> {
         match self.op() {
             Some(op) if op.standing() == Standing::Running => self.held_by(&op),
@@ -368,7 +372,7 @@ impl MachineRecord {
     }
 }
 
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 impl MachineRecord {
     /// The machine's platform; a record naming one removed in 2.0 is
     /// refused `Unsupported` with [`Self::removed`]'s reason, one naming

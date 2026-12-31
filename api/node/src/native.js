@@ -24,6 +24,10 @@ try {
   throw new Error(`the LayerFS native addon at ${path} could not be loaded on ${where}: ${cause.message}; ${build}`, { cause });
 }
 
+if (process.platform === "win32" && !native.setAddon(require.resolve(path))) {
+  throw new Error("cannot verify the location of the Windows LayerFS addon");
+}
+
 const pending = new Map();
 let nextId = 0n;
 const calls = new native.Calls((messages) => {

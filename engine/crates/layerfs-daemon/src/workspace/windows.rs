@@ -4,7 +4,9 @@ use crate::store::{
     kernel_guard, open::open_store_observed, BindRequest, BoundWorkspace, CommitOptions,
 };
 use crate::{Mounted, Owner, OwnerConfig};
-use layerfs_history::{BranchId, CommitId, CommitOutcome, WorkspaceId};
+use layerfs_history::{
+    BranchId, BranchSnapshot, CommitAttempt, CommitId, CommitOutcome, WorkspaceId,
+};
 use layerfs_os::windows_store::{WorkspaceFile, WorkspaceSlot};
 use layerfs_overlay::ProfileConfig;
 use layerfs_persistence::{PersistenceConfig, SqlitePersistenceProfile};
@@ -25,6 +27,9 @@ pub enum Failure {
     Failed(&'static str),
 }
 use Failure::Failed;
+
+/// Build companion marker checked before launch and again on the setup pipe.
+pub const BUILD: &str = concat!("layerfs-winfsp-v2:", env!("LAYERFS_DAEMON_BUILD_IDENTITY"));
 
 /// This is an explicit operation. Close, Flush and disconnect cannot publish.
 pub enum Publication {
@@ -60,11 +65,24 @@ impl Disk {
         branch: BranchId,
         writable: bool,
     ) -> Result<Self, Failure> {
-        kernel_guard::check(store).map_err(|_| Failed("Store admission"))?;
-        let claim = DriveClaim::acquire().map_err(|_| Failed("drive claim"))?;
         let mut nonce = [0; 32];
         layerfs_os::random::fill(&mut nonce).map_err(|_| Failed("Workspace identity"))?;
         let workspace = WorkspaceId::from_authority(nonce).map_err(|_| Failed("Workspace ID"))?;
+        Self::mount_identified(store, scratch, binding, cursor, branch, writable, workspace)
+    }
+
+    /// Attach the exact incarnation selected by the private controller.
+    pub fn mount_identified(
+        store: &Path,
+        scratch: &Path,
+        binding: &[u8],
+        cursor: [u8; 32],
+        branch: BranchId,
+        writable: bool,
+        workspace: WorkspaceId,
+    ) -> Result<Self, Failure> {
+        kernel_guard::check(store).map_err(|_| Failed("Store admission"))?;
+        let claim = DriveClaim::acquire().map_err(|_| Failed("drive claim"))?;
         let config = PersistenceConfig::sqlite(store.to_owned())
             .with_sqlite_profile(SqlitePersistenceProfile::Normal);
         let opened = open_store_observed(config, binding, cursor, 1, 64 * 1024, Default::default())
@@ -134,16 +152,31 @@ impl Disk {
     }
 
     pub fn head(&self) -> Result<Option<CommitId>, Failure> {
-        self.bound
-            .snapshot()
-            .map(|s| s.branch.head_commit)
-            .map_err(|_| Failed("head"))
+        self.binding().map(|base| base.branch.head_commit)
+    }
+
+    /// Observe the disk's installed base, without a Branch refresh.
+    pub fn binding(&self) -> Result<BranchSnapshot, Failure> {
+        self.bound.snapshot().map_err(|_| Failed("head"))
     }
 
     /// A successful WinFsp Create/Open owns an admission through Close
     /// (including delayed and mapped writes), beyond Cleanup. The same gate
     /// blocks new openings for this capture and install. Busy publishes nothing.
     pub fn commit(&self) -> Result<Publication, Failure> {
+        match self.publish("layerfs-service".to_owned(), None, None)? {
+            CommitOutcome::Committed { record, .. } => Ok(Publication::Committed(record.id)),
+            CommitOutcome::UpToDate { head, .. } => Ok(Publication::Current(head)),
+        }
+    }
+
+    /// One admission, one capture and the caller's original lookup key.
+    pub fn publish(
+        &self,
+        caller: String,
+        message: Option<String>,
+        attempt: Option<CommitAttempt>,
+    ) -> Result<CommitOutcome, Failure> {
         if !self.drive.context().writable() {
             return Err(Failed("readonly"));
         }
@@ -153,21 +186,21 @@ impl Disk {
             .prepare_unmount_within(Duration::from_secs(2))
             .map_err(stopped)?;
         let options = CommitOptions {
-            caller: Some("layerfs-service".to_owned()),
+            caller: Some(caller),
+            message,
             ..Default::default()
         };
-        let outcome = self.bound.commit_captured(&options).map_err(|err| {
-            if err.uncertain() || !err.unpublished() {
-                Failure::Unknown
-            } else {
-                Failed("Commit")
-            }
-        })?;
-        match outcome.history {
-            Some(CommitOutcome::Committed { record, .. }) => Ok(Publication::Committed(record.id)),
-            Some(CommitOutcome::UpToDate { head, .. }) => Ok(Publication::Current(head)),
-            None => Err(Failure::Conflict),
-        }
+        let outcome = self
+            .bound
+            .commit_captured_attempt(&options, attempt)
+            .map_err(|err| {
+                if err.uncertain() || !err.unpublished() {
+                    Failure::Unknown
+                } else {
+                    Failed("Commit")
+                }
+            })?;
+        outcome.history.ok_or(Failure::Conflict)
     }
 
     /// Stop and verify the original dispatcher and letter before revocation.

@@ -165,6 +165,14 @@ pub fn get(home: &Path, build: Build<'_>, with: With) -> Outcome {
     if with.platforms {
         value = with_field(value, "platforms", platforms(home)?);
     }
+    #[cfg(windows)]
+    if with.tree {
+        return Err(layerfs_home::reply::outcome::refused(
+            "Unsupported",
+            "Windows has no Sandbox inventory",
+        ));
+    }
+    #[cfg(unix)]
     if with.tree {
         let tree = match ready {
             true => crate::tree::build::tree(home, &crate::node::kind::Id::home(), true)?,
@@ -177,14 +185,14 @@ pub fn get(home: &Path, build: Build<'_>, with: With) -> Outcome {
 
 /// `--with platforms`: `{ host, items }`, one row per platform this build
 /// knows with what it is missing here ([`layerfs_machine::platforms`]).
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 fn platforms(home: &Path) -> Outcome {
     layerfs_machine::platforms(home)
 }
 
 /// Without the `machine` feature (the guest worker's build) there are no
 /// machine adapters to ask.
-#[cfg(not(feature = "machine"))]
+#[cfg(not(all(feature = "machine", unix)))]
 fn platforms(_home: &Path) -> Outcome {
     Err(layerfs_home::reply::outcome::refused(
         "Unsupported",

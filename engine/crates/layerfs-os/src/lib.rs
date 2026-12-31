@@ -9,7 +9,8 @@
 // between fork and exec, #833), process/exit_on.rs (a signal handler
 // that ends the process with a chosen code, layerfs-project#373) and
 // process/trim.rs (glibc's malloc_trim, layerfs-project#352), and
-// windows_store/native.rs (private NTFS identity, locking and reclamation).
+// windows_credential.rs (current-user records), process/windows_stdio.rs
+// (standalone CLI only) and windows_store/native.rs (private NTFS identity, locking and reclamation).
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #[cfg(unix)]
@@ -21,10 +22,12 @@ pub mod network;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod process;
 #[cfg(windows)]
-#[path = "process/namespace.rs"]
+#[path = "process/windows.rs"]
 pub mod process;
 pub mod random;
 pub mod runtime;
 pub mod share;
+#[cfg(windows)]
+pub mod windows_credential;
 #[cfg(windows)]
 pub mod windows_store;

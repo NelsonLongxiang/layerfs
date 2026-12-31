@@ -10,3 +10,10 @@ mod control;
 use layerfs_api::{call_json_cancellable, table_json};
 
 pub use call::{close, table, Calls, Cancellation};
+
+/// Locate the companion beside this loaded Windows addon. Never use node.exe's folder.
+#[cfg(windows)]
+#[napi_derive::napi]
+pub fn set_addon(path: String) -> bool {
+    layerfs_api::set_addon(std::path::Path::new(&path))
+}

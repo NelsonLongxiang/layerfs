@@ -12,6 +12,15 @@ fn shell(name: &str) -> String {
 }
 
 /// The families under the headings the top help groups them in.
+#[cfg(windows)]
+const GROUPS: [(&str, &[&str]); 2] = [
+    ("Native Windows WinFsp", &["workspace"]),
+    (
+        "Set up and inspect",
+        &["home", "store", "project", "branch", "commit"],
+    ),
+];
+#[cfg(unix)]
 const GROUPS: [(&str, &[&str]); 3] = [
     (
         "Files and history",
@@ -24,6 +33,7 @@ const GROUPS: [(&str, &[&str]); 3] = [
     ),
 ];
 
+#[cfg(unix)]
 const CONCEPTS: &[&str] = &[
     "Project     files with history, kept in a Store; written <store>/<project>",
     "Branch      a line of Commits; main moves only by `branch publish`",
@@ -34,6 +44,7 @@ const CONCEPTS: &[&str] = &[
     "Store       the database that holds projects: sqlite or postgresql",
 ];
 
+#[cfg(unix)]
 const START: &[&str] = &[
     "layerfs home init",
     "layerfs store create shop",
@@ -47,10 +58,25 @@ const START: &[&str] = &[
     "layerfs workspace commit box:work -m \"tests pass\"",
 ];
 
+#[cfg(windows)]
+const CONCEPTS: &[&str] = &[
+    "Home        records and call history under the selected LayerFS root",
+    "Windows     local NTFS Store and WinFsp, no Sandbox",
+    "Workspace   a host:<id> and a drive root, read only unless --writable",
+    "Commit      close writers first. Unmount discards uncommitted changes",
+];
+#[cfg(windows)]
+const START: &[&str] = &[
+    "layerfs home get --caller example",
+    "layerfs home init --caller example",
+    "layerfs help workspace mount",
+];
+
 const OPTIONS: &[&str] = &[
     "--caller NAME    who makes the call, recorded with its Commits; else LAYERFS_CALLER; required",
     "--text, --json   readable text (default); pass --json for one line of JSON",
     "--detail         every key of the result, and a refusal's detail ({ phase, committed, where } for Stopped)",
+    #[cfg(unix)]
     "--with a,b       add the sections a call lists",
     "-h, --help       help for a family or a call",
 ];
@@ -194,7 +220,7 @@ fn top() -> String {
         .filter(|name| !listed(name))
         .collect();
     let groups = GROUPS.iter().copied().chain([("Other", &others[..])]);
-    let groups = groups.filter(|(_, names)| !names.is_empty());
+    let groups = groups.filter(|(_, names)| families.iter().any(|f| names.contains(&f.name)));
     for (at, (heading, names)) in groups.enumerate() {
         // a blank line between groups
         if at > 0 {
@@ -211,10 +237,14 @@ fn top() -> String {
         bold("Options on every call"),
         indented(OPTIONS)
     ));
+    #[cfg(unix)]
     text.push_str(&format!(
         "Doctors: --fail-on {} exits 1 when the answer's rollup reaches that status\n",
         crate::parse::fail_on_words()
     ));
+    #[cfg(windows)]
+    text.push_str("Exit codes are 0 for success, 2 for invalid arguments and 125 for a refusal.\n");
+    #[cfg(unix)]
     text.push_str(
         "Exit 0 done · 1 a doctor's rollup reached its --fail-on status · 2 wrong command line · \
          3 outcome unknown (a second signal ended it before its answer; inspect before acting) · \

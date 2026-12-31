@@ -167,6 +167,74 @@ load. Publishing, logging in and rollback are the owner's steps; no token or
 version is never reused: roll back by `npm deprecate`, by moving a dist-tag,
 or by `npm unpublish` within npm's policy.
 
+### Windows WinFsp preview
+
+The x64 Windows build exposes a smaller [call table](../../../../api/crates/layerfs-api/src/families/windows/mod.rs).
+Both clients use the same private NTFS root as the same ordinary Windows user.
+The caller supplies a trusted installation directory and a fresh local root
+with inheritable private permissions. Use the matching official x64 runtime
+under `%ProgramFiles(x86)%\WinFsp\bin`. Missing prerequisites fail before
+attachment. No Windows NFS client, WSL worker or fallback is involved.
+
+Build from one identified checkout with Rust 1.85.1 MSVC, Node 22 or later
+and `WINFSP_LIB` set to the SDK import library directory. Supply the actual
+commit and dirty state to every target. The [stager](../../../../api/scripts/winfsp-stage.mjs)
+requires a fresh output directory. It places `layerfs-service.exe` next to
+each frontend, generates Windows types from the loaded table and leaves
+the Linux npm package intact. The output is a private local installation.
+
+```powershell
+$env:LAYERFS_BUILD_COMMIT = git rev-parse HEAD
+$env:LAYERFS_BUILD_DIRTY = if (git status --porcelain) { "true" } else { "false" }
+cargo build --locked --release -p layerfs-cli -p layerfs-node -p layerfs-service --features winfsp
+if ($LASTEXITCODE) { throw "build failed" }
+node api/scripts/winfsp-stage.mjs target/release D:\layerfs-preview
+```
+
+Use a new, caller-provisioned `LAYERFS_ROOT` and set `LAYERFS_CALLER`.
+The source directory below is separate from that root. Run `layerfs home init`
+then create a private Normal SQLite Store with `layerfs store create demo`. Run
+`layerfs project init demo/app D:\input` and `layerfs branch fork demo/app task`.
+The executable here is `D:\layerfs-preview\bin\layerfs.exe`. All commands
+return one JSON result with `--json`. Stop at any refusal.
+
+```powershell
+$cli = "D:\layerfs-preview\bin\layerfs.exe"
+$mounted = & $cli workspace mount demo/app task --host --writable --json | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "mount failed" }
+[IO.File]::WriteAllText((Join-Path $mounted.path "example.txt"), "saved bytes")
+$saved = & $cli workspace commit $mounted.workspace --message save --json | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "preserve the Workspace and check the Commit" }
+& $cli workspace unmount $mounted.workspace --json
+if ($LASTEXITCODE) { throw "release not confirmed" }
+```
+
+A module under the staged installation can read the same project in a
+fresh process using the same environment. The default mount is read-only.
+
+```js
+import fs from "node:fs/promises";
+import path from "node:path";
+import layerfs from "@layerfs/node";
+const disk = await layerfs.workspace.mount("demo/app", "task", { host: true });
+try {
+  console.log(await fs.readFile(path.join(disk.path, "example.txt"), "utf8"));
+} finally {
+  await layerfs.workspace.unmount(disk.workspace);
+}
+```
+
+The [Windows cases](../../../../api/node/test/windows/winfsp.mjs) use a fresh
+`LAYERFS_TEST_NTFS_ROOT` for each plan. Run the staged test with the matching
+CLI and package in an ordinary user session under a process-tree deadline
+of at most 120 seconds. Copy the case file to the installation root before
+running `node winfsp.mjs defaults`. Other plans are `cli`, `sdk`, `mixed`,
+`handoff`, `busy` and `parallel`. The `missing` and `missing_sdk` plans
+require an isolated process with `ProgramFiles(x86)` pointing to a separate
+empty test directory. Leave the system environment and runtime unchanged. Only this manual preview is covered. Packaging for
+public release, Sandbox execution, crash recovery and multi-user isolation
+are outside this step.
+
 ## Demonstration
 
 Build first (`--no-run`), then each under a 120 s wall limit.

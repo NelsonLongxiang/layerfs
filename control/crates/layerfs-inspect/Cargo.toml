@@ -11,7 +11,6 @@ layerfs-protocol = { path = "../../../engine/crates/layerfs-protocol" }
 layerfs-home = { path = "../layerfs-home" }
 layerfs-machine = { path = "../layerfs-machine" }
 layerfs-store = { path = "../layerfs-store" }
-layerfs-sandbox = { path = "../layerfs-sandbox" }
 layerfs-project = { path = "../../../engine/crates/layerfs-project" }
 layerfs-store-service = { path = "../../../engine/crates/layerfs-store-service" }
 # Store backup to a bucket (#535).
@@ -30,6 +29,9 @@ tls = ["layerfs-store/tls"]
 # The machine calls (2.0, #533): host builds only. The guest worker is built
 # without it, so no machine adapter runs inside a machine.
 machine = ["layerfs-machine/machine", "layerfs-sandbox/machine", "layerfs-store/machine", "dep:nix"]
+
+[target.'cfg(not(windows))'.dependencies]
+layerfs-sandbox = { path = "../layerfs-sandbox" }
 
 [dev-dependencies]
 layerfs-persistence = { path = "../../../engine/crates/layerfs-persistence" }

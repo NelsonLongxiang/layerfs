@@ -30,12 +30,14 @@ store-fault = ["layerfs-store/store-fault"]
 layerfs-api = { path = "../layerfs-api" }
 layerfs-protocol = { path = "../../../engine/crates/layerfs-protocol" }
 layerfs-home = { path = "../../../control/crates/layerfs-home" }
-layerfs-sandbox = { path = "../../../control/crates/layerfs-sandbox" }
 layerfs-store = { path = "../../../control/crates/layerfs-store" }
 layerfs-os = { path = "../../../engine/crates/layerfs-os" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
+
+[target.'cfg(not(windows))'.dependencies]
+layerfs-sandbox = { path = "../../../control/crates/layerfs-sandbox" }
 
 [dev-dependencies]
 # The host worker's PostgreSQL proof (#819 P-B) counts a test role's

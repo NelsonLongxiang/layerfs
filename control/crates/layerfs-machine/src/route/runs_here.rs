@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// Whether machine `machine`'s calls run in this process: its platform's
 /// executor on this host (G8).
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub fn runs_here(home: &Path, machine: &str) -> Result<bool, SdkRefusal> {
     use crate::platform::{ExecutorKind, HostOs, Platform};
     let platform = match machine {
@@ -22,7 +22,7 @@ pub fn runs_here(home: &Path, machine: &str) -> Result<bool, SdkRefusal> {
 /// Without the machine adapters (the guest worker's build): `native` is
 /// this process; any other machine's worker is the one its `worker.json`
 /// records.
-#[cfg(not(feature = "machine"))]
+#[cfg(not(all(feature = "machine", unix)))]
 pub fn runs_here(_: &Path, machine: &str) -> Result<bool, SdkRefusal> {
     Ok(in_process() == Some(machine))
 }
@@ -32,7 +32,7 @@ pub fn runs_here(_: &Path, machine: &str) -> Result<bool, SdkRefusal> {
 /// Linux); none on a host where every machine has a worker (Windows). A
 /// created machine always has a worker. A built-in machine's platform has
 /// its name.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub fn in_process() -> Option<&'static str> {
     layerfs_home::names::BUILT_IN
         .into_iter()
@@ -41,7 +41,7 @@ pub fn in_process() -> Option<&'static str> {
 
 /// Without the machine adapters (the guest worker's build): the guest's
 /// own `native`, as [`runs_here`] says.
-#[cfg(not(feature = "machine"))]
+#[cfg(not(all(feature = "machine", unix)))]
 pub fn in_process() -> Option<&'static str> {
     Some(layerfs_home::names::HOST_MACHINE)
 }
@@ -65,14 +65,14 @@ pub fn none_in_process(what: &str) -> SdkRefusal {
 /// runs Sandboxes on the host's own OS, and its machine is never stopped,
 /// never missing and has no provider name. A platform LayerFS does not
 /// know (one removed in 2.0) had one.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub fn provided(platform: &str) -> bool {
     crate::platform::Platform::parse(platform).is_none_or(|p| p.provided())
 }
 
 /// Without the machine adapters (the guest worker's build): only the
 /// guest's own `native` has no provider.
-#[cfg(not(feature = "machine"))]
+#[cfg(not(all(feature = "machine", unix)))]
 pub fn provided(platform: &str) -> bool {
     platform != "host"
 }

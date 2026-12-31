@@ -30,18 +30,7 @@ mod workspace;
 
 use crate::dispatch::{Families, Family};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
-    Direct,
-    Host,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cancellation {
-    Immediate,
-    Cooperative,
-    Cancellable,
-}
+pub(crate) use crate::dispatch::table::{Cancellation, Route};
 
 macro_rules! catalog {
     ($($family:ident),+) => {

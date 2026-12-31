@@ -145,13 +145,16 @@ stable media.
 
 ### Native Windows via WinFsp
 
-This opt-in x64 MSVC route runs one foreground child per disk. The stock
-platform selection, Unix mount owners, controller wire and SDK stay unchanged.
+This x64 MSVC route runs one owner per disk. The Windows
+[CLI and Node package](../../api/front-ends/README.md#windows-winfsp-preview)
+start the [authenticated owner](../../../../engine/crates/layerfs-service/src/listener.rs)
+from one trusted installation. The private test entry remains available.
+Only control requests cross the per-disk connection.
 
 ```text
  Windows client -> drive -> WinFsp -> layerfs-winfsp -> VFS mount ports
                                   |                       |
- controller <-> private pipes <-> layerfs-service.exe      |
+ CLI or Node -> control -> layerfs-service.exe             |
                                   +-> daemon -> Workspace + Store
 ```
 
@@ -178,7 +181,7 @@ platform selection, Unix mount owners, controller wire and SDK stay unchanged.
   checks the open source and any replacement against the same rows as the
   mutation. A pending deletion checks only. Delete Cleanup guards the
   identity again. Close releases the descriptor and lookup references.
-* Send one byte per operation. `C` explicitly commits a writable Workspace
+* On the private test pipes send one byte per operation. `C` explicitly commits a writable Workspace
   and returns `COMMITTED <id>`, `CURRENT <head>` or `CONFLICT`. A read-only
   disk answers `READONLY`. Commit and `U` (terminal unmount) both require a
   quiet interval through the final Close. `BUSY` keeps the same disk usable.
@@ -188,8 +191,7 @@ platform selection, Unix mount owners, controller wire and SDK stay unchanged.
   uncertain files and outcomes. Never replay an unacknowledged operation.
 * The boundary covers single-user regular files and directories. Windows
   security descriptors, alternate data streams, reparse points, Unix links,
-  case folding, install/upgrade, automatic recovery and public CLI or SDK
-  selection remain outside this route.
+  case folding, install/upgrade, automatic recovery and public distribution remain outside this route.
 
 Build with the official WinFsp x64 SDK import library directory in
 `WINFSP_LIB`. The test host needs the matching signed runtime on its DLL

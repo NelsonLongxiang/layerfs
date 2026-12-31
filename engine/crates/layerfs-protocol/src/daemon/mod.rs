@@ -17,6 +17,9 @@ mod history;
 mod mount;
 mod reply;
 pub(crate) mod request;
+/// Private Windows disk transport.
+#[cfg(windows)]
+pub mod winfsp;
 
 pub use capacity::{CapacityModel, OPERATION};
 pub use commit::{

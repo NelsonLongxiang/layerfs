@@ -16,11 +16,12 @@ required-features = ["winfsp"]
 
 [target.'cfg(windows)'.dependencies]
 layerfs-daemon = { path = "../layerfs-daemon" }
+layerfs-os = { path = "../layerfs-os" }
+layerfs-protocol = { path = "../layerfs-protocol" }
 layerfs-history = { path = "../../../core/crates/layerfs-history" }
 
 [target.'cfg(windows)'.dev-dependencies]
 layerfs-content = { path = "../../../core/crates/layerfs-content" }
-layerfs-os = { path = "../layerfs-os" }
 layerfs-overlay = { path = "../layerfs-overlay" }
 layerfs-vfs = { path = "../layerfs-vfs" }
 layerfs-persistence = { path = "../layerfs-persistence" }

@@ -17,6 +17,13 @@ This is the only page that defines the controller–daemon wire. The machine
 worker protocol (`{ secret }`, `{ op, args }`) is a different protocol owned
 by [Control: Machines](../../control/machines/workers-and-reach.md).
 
+On x64 Windows the [disk records](../../../../engine/crates/layerfs-protocol/src/daemon/winfsp.rs)
+use the same bounded duplex transport and history encoding on an isolated
+loopback port. The caller and [service](../../../../engine/crates/layerfs-service/src/listener.rs)
+validate the Workspace incarnation on requests and responses. A command,
+its reply and the connection each belong to one operation. The Unix control
+wire and version stay unchanged.
+
 ## Picture
 
 ```text

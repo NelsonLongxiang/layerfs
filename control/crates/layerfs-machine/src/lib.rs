@@ -11,71 +11,75 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(unix)]
 pub(crate) mod lifecycle;
 /// The platform driver: one adapter per machine kind, for the Sandbox and
 /// Store code that reaches a machine's adapters through its machine
 /// (layerfs-project#106).
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub mod platform;
 #[doc(hidden)]
 pub mod record;
 pub mod route;
 pub mod setup;
+#[cfg(unix)]
 pub mod status;
 #[doc(hidden)]
 pub mod table;
 mod test_wait;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 mod update;
+#[cfg(unix)]
 pub(crate) mod users;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub mod with_users;
 
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::boot::{recorded as worker_endpoint, running};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::create::{create, MachineCreate, STOCK};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::progress::Phases;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::remove::remove;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::settle::touch as settle_dead;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::start::{done, start, with_closed};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::stop::{stop, with_stopped, STOP_PHASES};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use platform::available::platforms;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use record::adapter_spec::{
     docker_socket, machine_of, provider_spec as machine_provider_spec, refusal as machine_refusal,
     spec as machine_spec, tools as machine_tools, vm_name,
 };
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use record::built_ins::ensure_built_ins;
 pub use route::runs_here::{in_process, none_in_process, provided, runs_here};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use setup::bundle::bundle;
 pub use setup::bundle::{
     bundle_beside, bundle_dir, bundle_place, daemon_beside, host_daemon, host_daemon_place,
     IMAGE_ARCHIVE,
 };
 
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use setup::default_image::docker_default;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use status::get::get;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use status::list::list;
 #[doc(hidden)]
 pub use test_wait::{shorter, test_wait};
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use update::{update, MachineUpdate};
+#[cfg(unix)]
 pub use users::{Closed, MachineUsers, Reach, Related};
 
 /// The machine lifecycle lock, shared by the spanning forced-stop call.
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::boot::start_lock as force_stop_lock;
-#[cfg(feature = "machine")]
+#[cfg(all(feature = "machine", unix))]
 pub use lifecycle::force_stop::force_record;

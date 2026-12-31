@@ -902,6 +902,7 @@ dependencies = [
  "layerfs-overlay",
  "layerfs-persistence",
  "layerfs-project",
+ "layerfs-protocol",
  "layerfs-storage",
  "layerfs-telemetry",
  "layerfs-vfs",

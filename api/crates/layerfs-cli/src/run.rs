@@ -1,6 +1,8 @@
 //! One command line, start to exit code.
 use crate::parse::{is_doctor, parse_cli, Usage};
-use crate::{help, output, view, worker};
+#[cfg(unix)]
+use crate::worker;
+use crate::{help, output, view};
 use layerfs_api::Scope;
 use layerfs_protocol::sdk::SdkValue;
 use std::io::{IsTerminal, Write};
@@ -16,7 +18,9 @@ pub const STOPPED: u8 = 130;
 /// written in full: the call's outcome is unknown (owner decision I2).
 pub const UNKNOWN: u8 = 3;
 
-/// Runs `words` (the arguments after `layerfs`).
+/// Runs `words` (the arguments after `layerfs`) in the standalone CLI.
+/// A Windows mount needs ownership of the process's standard streams.
+/// Embedders should enter through layerfs-api instead.
 pub fn main(words: Vec<String>) -> ExitCode {
     match words.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => {
@@ -46,6 +50,7 @@ pub fn main(words: Vec<String>) -> ExitCode {
         {
             worker::host_main()
         }
+        #[cfg(unix)]
         Some("worker") if words.len() == 1 => worker::main(),
         Some(family) => {
             let Some(name) = words.get(1) else {
@@ -180,6 +185,20 @@ fn one(call: &layerfs_api::Call, words: &[String]) -> ExitCode {
         Ok(scope) => scope,
         Err(refusal) => return output::refusal(&refusal, switches.detail, text),
     };
+    // Only the standalone command owns its standard handles. An SDK
+    // caller never enters this path.
+    #[cfg(windows)]
+    if call.family == "workspace"
+        && call.call == "mount"
+        && layerfs_os::process::isolate_cli_stdio().is_err()
+    {
+        let refusal = layerfs_api::refusal::public(layerfs_protocol::sdk::SdkRefusal {
+            code: "Unavailable".to_owned(),
+            message: "cannot isolate CLI streams before starting the Windows service".to_owned(),
+            detail: SdkValue::Null,
+        });
+        return output::refusal(&refusal, switches.detail, text);
+    }
     // Install the mask before the call starts any thread.
     let doctor = is_doctor(call);
     let verify = matches!(call.name().as_str(), "store.verify" | "project.verify");

@@ -17,6 +17,7 @@ first:
 - YYYY-MM-DD (<issue/PR>): <concise summary of the new feature and where it lives>
 ```
 
+- 2026-12-31 (local WinFsp clients) Connect the Windows CLI and Node SDK to independent WinFsp disks, explicit Commit and confirmed unmount.
 - 2026-12-31 (local WinFsp preview) Add an opt-in Windows x64 foreground disk route over the shared Workspace and Commit engine.
 
 ---

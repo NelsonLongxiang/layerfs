@@ -124,6 +124,32 @@ Store calls in a process pass the engine's kernel guard
 worker and daemon wire records are in [Bridge](../engine/bridge/README.md)
 and [Workers and reach](machines/workers-and-reach.md).
 
+### Windows WinFsp control
+
+The [Windows client](../../../control/crates/layerfs-workspace/src/winfsp.rs)
+opens [a local SQLite project](../../../control/crates/layerfs-store/src/backend/sqlite/windows_project.rs)
+on private NTFS. It verifies the Store record, installed manifest and task
+Branch under pins before launch. A new disk receives its own Workspace ID,
+runtime directory and pair of authentication keys. Only the adjacent matching
+`layerfs-service.exe` is eligible. The stamp check detects build mismatch.
+Install both binaries in a trusted location.
+
+The private pipe carries setup and the responder key. The service binds an
+ephemeral IPv4 loopback port. Control writes the current user's DPAPI
+[credential](../../../control/crates/layerfs-home/src/secret/windows.rs)
+below `windows-winfsp/<id>` in the LayerFS root, before the first authenticated
+request can mount. The credential is scoped to the Home, incarnation and
+record purpose. Each subsequent command opens the original record, verifies
+the peer on a new connection and makes one request. The endpoint never
+carries file contents. Neither an old port nor a PID proves ownership.
+
+On normal close the driver, dispatcher and Workspace files are released.
+The private directory and sealed launch receipt remain. A closed endpoint
+cannot supply another mount. A missing reply can leave a live disk.
+Keep the handle for status and the attempt for Commit lookup. There is no
+automatic cleanup or replay after a crash. This route exposes no machine
+worker, Sandbox or secondary filesystem backend.
+
 ## Extension points
 
 Each is one crate-private sealed trait with no default methods, reached
