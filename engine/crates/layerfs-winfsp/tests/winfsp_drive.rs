@@ -104,3 +104,39 @@ fn restore_rejects_invalid_or_already_claimed_names() {
         }
     }
 }
+
+#[test]
+#[ignore = "reads one test letter during an isolated WinFsp owner lifetime test"]
+fn observe_claimed_letter() {
+    use layerfs_winfsp::drive::DriveClaim;
+    let drive = std::env::var("LAYERFS_TEST_LETTER").unwrap();
+    let &[letter] = drive.as_bytes() else {
+        panic!("invalid test letter")
+    };
+    let point = DriveLetter::original(letter).unwrap();
+    let mask = layerfs_winfsp::logical_drives();
+    assert_ne!(mask, 0);
+    let mapped = mask & (1 << (letter - b'A')) != 0;
+    match std::env::var("LAYERFS_TEST_STATE").unwrap().as_str() {
+        "live" => {
+            assert!(mapped);
+            assert_eq!(
+                point.check_unmapped().unwrap_err().kind(),
+                ErrorKind::AddrInUse
+            );
+            assert_eq!(
+                DriveClaim::original(point).unwrap_err().kind(),
+                ErrorKind::AddrInUse
+            );
+            println!("LIVE mask=true alias=true competing-claim=refused");
+        }
+        "gone" => {
+            assert!(!mapped);
+            point.check_unmapped().unwrap();
+            let claim = DriveClaim::original(point).unwrap();
+            assert_eq!(claim.letter(), point);
+            println!("GONE mask=false alias=false exact-letter-free=true");
+        }
+        _ => panic!("unknown expectation"),
+    }
+}

@@ -17,6 +17,7 @@ first:
 - YYYY-MM-DD (<issue/PR>): <concise summary of the new feature and where it lives>
 ```
 
+- 2027-01-01 (local WinFsp comparison) Add an opt-in [Windows session drive](docs/architecture/engine/kernel-routes/README.md#windows-session-drive-comparison) for isolated tests. Keep the standard WinFsp build unchanged.
 - 2026-12-31 (local WinFsp recovery) Reserve drive letters across clients in one Windows root. Allow a single clean takeover after confirmed disk process failure. Preserve crashed overlays and report the active disk owner through [Workspace status](docs/architecture/api/sdk/workspace.md#windows-winfsp-subset).
 - 2026-12-31 (local WinFsp clients) Connect the Windows CLI and Node SDK to independent WinFsp disks, explicit Commit and confirmed unmount.
 - 2026-12-31 (local WinFsp preview) Add an opt-in Windows x64 foreground disk route over the shared Workspace and Commit engine.

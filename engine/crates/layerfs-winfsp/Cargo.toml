@@ -8,6 +8,8 @@ license.workspace = true
 
 [features]
 winfsp = []
+# Separate Windows build for the isolated comparison. Never selected by winfsp.
+session-drive = ["winfsp"]
 
 [target.'cfg(windows)'.dependencies]
 layerfs-content = { path = "../../../core/crates/layerfs-content" }

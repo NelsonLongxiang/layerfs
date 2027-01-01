@@ -289,6 +289,51 @@ not inject input. Compare the Rust layout output to
 [the C probe](../../../../engine/crates/layerfs-winfsp/tests/abi/winfsp_layout.c)
 built against that same WinFsp release.
 
+### Windows session drive comparison
+
+Use a dedicated Windows x64 build in a fresh private NTFS directory under
+an ordinary logon. The optional `layerfs-winfsp/session-drive` feature
+selects one drive publisher at compile time. It is reserved for an isolated
+comparison. The regular `winfsp` build still uses the WinFsp mount point
+calls. Do not install the comparison binary in a running host or enable it
+in distribution builds. Cargo's `--all-features` also selects this experiment.
+For a standard build enable only the usual `winfsp` feature. Stage the two
+builds in separate directories and verify the service and test hashes.
+
+The dispatcher creates one temporary, non-inheritable DOS link in its own
+logon namespace. Its target comes only from the validated WinFsp volume
+name. The existing drive reservation, mask and device-name checks still
+apply. `NtCreateSymbolicLinkObject` creates the local name exclusively.
+A name conflict, invalid target or mismatched readback fails this attempt.
+There is no overwrite, alternative letter or fallback. An existing global
+alias is checked before publication. The local link cannot reserve the
+global namespace against a simultaneous change by another logon.
+
+The comparison omits the explicit drive arrival notification. Explorer and
+other applications can still discover and open the drive. A live reader
+continues to block unmount. On startup failure or shutdown the dispatcher
+drops only its own link handle. Process exit releases that handle as well.
+Loss of the drive letter alone never confirms unmount. Keep an unconfirmed
+overlay after a crash. Never disconnect a drive by name to finish a test.
+
+For the comparison, use the same prerequisites as above and an empty
+target directory. Build the service and all three test executables first.
+
+```powershell
+cargo build --locked -p layerfs-service -p layerfs-winfsp --features layerfs-service/winfsp,layerfs-winfsp/session-drive
+cargo test --locked -p layerfs-service -p layerfs-winfsp --features layerfs-service/winfsp,layerfs-winfsp/session-drive --test winfsp_drive --test winfsp_native --test winfsp_abi --no-run
+```
+
+Set `LAYERFS_TEST_DRIVE_PROBE` to the absolute path to that build's
+`winfsp_drive` test executable. In `winfsp_native`, select
+`temporary_drive_owner_exit` and `temporary_drive_active_root` separately
+with `--ignored --exact --nocapture --test-threads=1` and a 120 s limit
+for each process tree. The first terminates only its own child, checks the
+device name and mask, and reads the committed content after remount.
+The second holds a real root handle through a Busy response and verifies a
+normal release after the reader closes. Both check competing claims from
+a separate process.
+
 ## Invariants
 
 | Rule | Enforced by |

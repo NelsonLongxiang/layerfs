@@ -389,6 +389,22 @@ class ProductBoundaryTests(unittest.TestCase):
         self.assertFalse(unsafe_violations(service / "main.rs", "#![forbid(unsafe_code)]"))
         self.assertTrue(unsafe_violations(service / "main.rs", "fn main() {}"))
 
+    def test_session_drive_import_and_caller_stay_gated(self):
+        root = Path(__file__).resolve().parents[1]
+        driver = Path("engine/crates/layerfs-winfsp/src")
+        ffi = driver / "ffi.rs"
+        drive = driver / "drive.rs"
+        gate = '#[cfg(feature = "session-drive")]'
+        for path in (ffi, drive):
+            source = (root / path).read_text(encoding="utf-8")
+            self.assertFalse(unsafe_violations(path, source))
+            self.assertTrue(unsafe_violations(path, source.replace(gate, "")))
+            self.assertTrue(unsafe_violations(path, source + "\nffi::NtCreateSymbolicLinkObject();"))
+        source = (root / ffi).read_text(encoding="utf-8")
+        self.assertTrue(unsafe_violations(ffi, source.replace('name = "ntdll"', 'name = "other"')))
+        self.assertTrue(unsafe_violations(ffi, source.replace("access: u32", "access: usize")))
+        self.assertTrue(unsafe_violations(driver / "mount.rs", "ffi::NtCreateSymbolicLinkObject();"))
+
     def test_persistence_seal_ffi_is_limited_to_the_authorized_module(self):
         base = Path("engine/crates/layerfs-persistence/src")
         ffi = "fn seal() { unsafe { file_control(); } }"
