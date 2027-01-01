@@ -367,10 +367,12 @@ extern "C" {
         PFileSystem: *mut *mut FSP_FILE_SYSTEM,
     ) -> NTSTATUS;
     pub(crate) fn FspFileSystemDelete(FileSystem: *mut FSP_FILE_SYSTEM);
+    #[cfg(not(feature = "session-drive"))]
     pub(crate) fn FspFileSystemSetMountPoint(
         FileSystem: *mut FSP_FILE_SYSTEM,
         MountPoint: *mut u16,
     ) -> NTSTATUS;
+    #[cfg(not(feature = "session-drive"))]
     pub(crate) fn FspFileSystemRemoveMountPoint(FileSystem: *mut FSP_FILE_SYSTEM);
     pub(crate) fn FspFileSystemStartDispatcher(
         FileSystem: *mut FSP_FILE_SYSTEM,
@@ -381,6 +383,47 @@ extern "C" {
 extern "system" {
     pub(crate) fn GetLogicalDrives() -> u32;
     pub(crate) fn QueryDosDeviceW(name: *const u16, target: *mut u16, length: u32) -> u32;
+}
+
+// This x64 interface is confined to the isolated drive experiment. No other
+// native object operations, inheritance, permanent names or global names.
+#[cfg(feature = "session-drive")]
+#[repr(C)]
+pub(crate) struct UNICODE_STRING {
+    pub Length: u16,
+    pub MaximumLength: u16,
+    pub Buffer: *mut u16,
+}
+
+#[cfg(feature = "session-drive")]
+#[repr(C)]
+pub(crate) struct OBJECT_ATTRIBUTES {
+    pub Length: u32,
+    pub RootDirectory: *mut c_void,
+    pub ObjectName: *mut UNICODE_STRING,
+    pub Attributes: u32,
+    pub SecurityDescriptor: *mut c_void,
+    pub SecurityQualityOfService: *mut c_void,
+}
+
+#[cfg(feature = "session-drive")]
+const _: () = {
+    assert!(std::mem::size_of::<UNICODE_STRING>() == 16);
+    assert!(std::mem::offset_of!(UNICODE_STRING, Buffer) == 8);
+    assert!(std::mem::size_of::<OBJECT_ATTRIBUTES>() == 48);
+    assert!(std::mem::offset_of!(OBJECT_ATTRIBUTES, ObjectName) == 16);
+    assert!(std::mem::offset_of!(OBJECT_ATTRIBUTES, Attributes) == 24);
+};
+
+#[cfg(feature = "session-drive")]
+#[link(name = "ntdll")]
+extern "system" {
+    pub(crate) fn NtCreateSymbolicLinkObject(
+        link: *mut *mut c_void,
+        access: u32,
+        attributes: *mut OBJECT_ATTRIBUTES,
+        target: *const UNICODE_STRING,
+    ) -> NTSTATUS;
 }
 
 type CreateExCallback = unsafe extern "C" fn(

@@ -389,6 +389,41 @@ class ProductBoundaryTests(unittest.TestCase):
         self.assertFalse(unsafe_violations(service / "main.rs", "#![forbid(unsafe_code)]"))
         self.assertTrue(unsafe_violations(service / "main.rs", "fn main() {}"))
 
+    def test_session_drive_import_and_caller_stay_gated(self):
+        root = Path(__file__).resolve().parents[1]
+        driver = Path("engine/crates/layerfs-winfsp/src")
+        ffi = driver / "ffi.rs"
+        drive = driver / "drive.rs"
+        gate = '#[cfg(feature = "session-drive")]'
+        for path in (ffi, drive):
+            source = (root / path).read_text(encoding="utf-8")
+            self.assertFalse(unsafe_violations(path, source))
+            self.assertTrue(unsafe_violations(path, source.replace(gate, "")))
+            self.assertTrue(unsafe_violations(path, source + "\nffi::NtCreateSymbolicLinkObject();"))
+        source = (root / ffi).read_text(encoding="utf-8")
+        self.assertTrue(unsafe_violations(ffi, source.replace('name = "ntdll"', 'name = "other"')))
+        self.assertTrue(unsafe_violations(ffi, source.replace("access: u32", "access: usize")))
+        self.assertTrue(unsafe_violations(driver / "mount.rs", "ffi::NtCreateSymbolicLinkObject();"))
+
+    def test_session_drive_call_belongs_to_the_gated_method(self):
+        drive = Path("engine/crates/layerfs-winfsp/src/drive.rs")
+        source = (Path(__file__).resolve().parents[1] / drive).read_text(encoding="utf-8")
+        header = '#[cfg(feature = "session-drive")]\nimpl DriveClaim {'
+        self.assertIn(header, source)
+        self.assertIn("fn attach(", source)
+        # A second impl or a sibling method must not inherit the first item's approval.
+        separate = source.replace(header, header + "\n}\nimpl DriveClaim {", 1)
+        sibling = source.replace("fn attach(", "fn attach(&self) {}\n    pub(crate) fn other(", 1)
+        wrong_feature = source.replace('"session-drive"', '"session- drive"')
+        for name, changed in (("separate impl", separate), ("sibling method", sibling), ("feature", wrong_feature)):
+            with self.subTest(case=name):
+                self.assertTrue(unsafe_violations(drive, changed))
+        # Only real Rust braces delimit the method.
+        quoted = source.replace("let status = unsafe {", 'let _ = r#"}"#; /* } */ let status = unsafe {', 1)
+        self.assertNotEqual(quoted, source)
+        quoted = quoted.replace(header, header.replace("\n", " // }\n"))
+        self.assertFalse(unsafe_violations(drive, quoted))
+
     def test_persistence_seal_ffi_is_limited_to_the_authorized_module(self):
         base = Path("engine/crates/layerfs-persistence/src")
         ffi = "fn seal() { unsafe { file_control(); } }"

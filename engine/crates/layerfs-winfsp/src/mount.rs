@@ -6,6 +6,8 @@ use crate::services::Context;
 /// removes the mount point and deletes the file system object.
 pub struct Mounted {
     raw: *mut ffi::FSP_FILE_SYSTEM,
+    #[cfg(feature = "session-drive")]
+    link: Option<std::os::windows::io::OwnedHandle>,
     context: Option<Box<Context>>,
     // WinFsp retains Interface until Delete completes; stable allocation, no leak.
     _interface: Box<ffi::FSP_FILE_SYSTEM_INTERFACE>,
@@ -18,10 +20,13 @@ impl Mounted {
 
     fn stop(&mut self) {
         if !self.raw.is_null() {
+            #[cfg(feature = "session-drive")]
+            drop(self.link.take());
             // SAFETY: only this owner can stop/delete the original object. Its
             // UserContext and interface remain pinned until after Delete.
             unsafe {
                 ffi::FspFileSystemStopDispatcher(self.raw);
+                #[cfg(not(feature = "session-drive"))]
                 ffi::FspFileSystemRemoveMountPoint(self.raw);
                 ffi::FspFileSystemDelete(self.raw);
             }
@@ -73,7 +78,6 @@ fn volume_serial() -> u32 {
 /// Start exactly the drive selected and held by this caller. There is no
 /// automatic second attempt if the operating system assigns it elsewhere.
 pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mounted, StartFailure> {
-    let mount_point = claim.letter().point();
     let interface = interface();
     // The private read-only disk cannot write, commit or accept a new
     // branch head. Its file attributes are stable for the mount lifetime.
@@ -122,10 +126,6 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
         Reserved64: [0; 2],
     };
     let mut device: Vec<u16> = "WinFsp.Disk\0".encode_utf16().collect();
-    let mut point: Vec<u16> = mount_point
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
     let interface = Box::new(interface);
     let mut context = Box::new(context);
     let mut raw: *mut ffi::FSP_FILE_SYSTEM = std::ptr::null_mut();
@@ -144,16 +144,47 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
         // The foreign runtime only passes this immutable address back.
         (*raw).UserContext = std::ptr::from_ref(context.as_ref()).cast_mut().cast();
     }
-    let status = unsafe { ffi::FspFileSystemSetMountPoint(raw, point.as_mut_ptr()) };
-    if status < 0 {
-        unsafe { ffi::FspFileSystemDelete(raw) };
-        return Err(StartFailure::BeforeDispatcher(format!(
-            "FspFileSystemSetMountPoint: {status:#x}"
-        )));
+    #[cfg(not(feature = "session-drive"))]
+    {
+        let mut point: Vec<u16> = claim
+            .letter()
+            .point()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: the newly created disk owns the raw pointer and point is terminated.
+        let status = unsafe { ffi::FspFileSystemSetMountPoint(raw, point.as_mut_ptr()) };
+        if status < 0 {
+            unsafe { ffi::FspFileSystemDelete(raw) };
+            return Err(StartFailure::BeforeDispatcher(format!(
+                "FspFileSystemSetMountPoint: {status:#x}"
+            )));
+        }
     }
+    #[cfg(feature = "session-drive")]
+    let link = {
+        let Some(identity) = context.volume.as_deref() else {
+            // SAFETY: creation succeeded and no dispatcher has started.
+            unsafe { ffi::FspFileSystemDelete(raw) };
+            return Err(StartFailure::BeforeDispatcher("invalid disk volume".into()));
+        };
+        match claim.attach(identity) {
+            Ok(link) => link,
+            Err(error) => {
+                // SAFETY: no dispatcher has run. Any unconfirmed link was dropped.
+                unsafe { ffi::FspFileSystemDelete(raw) };
+                return Err(StartFailure::BeforeDispatcher(error.to_string()));
+            }
+        }
+    };
+    // SAFETY: the interface and callback context are ready and pinned.
     let status = unsafe { ffi::FspFileSystemStartDispatcher(raw, 0) };
     if status < 0 {
+        #[cfg(feature = "session-drive")]
+        drop(link);
+        // SAFETY: reverse only the publication mechanism selected by this build.
         unsafe {
+            #[cfg(not(feature = "session-drive"))]
             ffi::FspFileSystemRemoveMountPoint(raw);
             ffi::FspFileSystemDelete(raw);
         }
@@ -164,6 +195,8 @@ pub fn start(claim: &crate::drive::DriveClaim, context: Context) -> Result<Mount
     }
     Ok(Mounted {
         raw,
+        #[cfg(feature = "session-drive")]
+        link: Some(link),
         context: Some(context),
         _interface: interface,
     })

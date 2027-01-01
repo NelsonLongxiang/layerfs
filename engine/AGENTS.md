@@ -391,7 +391,7 @@ dependency change is authorized.
 | Crate | Allowed module | Why |
 | --- | --- | --- |
 | `layerfs-persistence` | `src/backend/sqlite/lifecycle/file_control.rs`, macOS only | sets and reads back `SQLITE_FCNTL_PERSIST_WAL` under sole seal ownership and on a live-Store snapshot's own new destination connection (#506); owner authorization 2026-10-07, "Approve the narrowly audited seal wrapper" ([decision](https://github.com/Ephemeral-AI-Lab/layerfs/blob/af2ad92bce866b4e3e11365f016b12806828a53b/core/docs/issues/307/SEAL-PERSIST-WAL-DECISION-20261007.md)); no manual sidecar deletion |
-| `layerfs-winfsp` | `src/ffi.rs`, `src/callbacks.rs`, `src/mount.rs`, `src/drive.rs` | WinFsp x64 ABI, checked callback buffers, dispatcher ownership and drive queries only |
+| `layerfs-winfsp` | `src/ffi.rs`, `src/callbacks.rs`, `src/mount.rs`, `src/drive.rs` | WinFsp x64 ABI, checked callback buffers, dispatcher ownership and drive queries. Only the isolated `session-drive` build may use `NtCreateSymbolicLinkObject` for one exclusive, handle-owned local drive link to the validated volume (isolated trial authorized 2027-01-01). No privilege change, global name, overwrite or removal by name. |
 | `layerfs-os` | `src/process/windows_stdio.rs` | clear inheritance of the standalone CLI standard streams before launching a mount only |
 | `layerfs-os` | `src/windows_credential.rs` | current-user DPAPI controller records, UI disabled, free only the returned buffer |
 | `layerfs-os` | `src/windows_store/native.rs`, Windows | local NTFS identity, private ACL and writer lock checks, handle-bound Workspace retirement |

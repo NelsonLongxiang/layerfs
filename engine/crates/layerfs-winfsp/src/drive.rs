@@ -67,7 +67,7 @@ impl DriveLetter {
 }
 
 /// A process-local claim held through dispatcher shutdown and point removal.
-/// SetMountPoint remains the actual attempt, with no alternate on failure.
+/// Publication is one attempt, with no alternate on failure.
 #[derive(Debug)]
 pub struct DriveClaim(DriveLetter);
 
@@ -82,7 +82,7 @@ impl DriveClaim {
     }
 
     /// The readiness check never reserves a name. Make one claim and
-    /// repeat the exact DOS alias check before SetMountPoint.
+    /// repeat the exact DOS alias check before publication.
     pub fn original(letter: DriveLetter) -> io::Result<Self> {
         let mask = crate::logical_drives();
         if mask == 0 {
@@ -114,5 +114,100 @@ impl DriveClaim {
 impl Drop for DriveClaim {
     fn drop(&mut self) {
         CLAIMS.fetch_and(!self.0.bit(), Ordering::Release);
+    }
+}
+
+// Counted UTF-16 strings do not include a terminator. Both buffers stay
+// in scope and unchanged until the synchronous create returns.
+#[cfg(feature = "session-drive")]
+fn counted(buffer: &mut [u16]) -> io::Result<crate::ffi::UNICODE_STRING> {
+    let bytes =
+        u16::try_from(std::mem::size_of_val(buffer)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok(crate::ffi::UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: buffer.as_mut_ptr(),
+    })
+}
+
+#[cfg(feature = "session-drive")]
+impl DriveClaim {
+    /// Attach this one validated WinFsp volume in the caller's local DOS
+    /// namespace. The owning dispatcher keeps the sole non-inheritable handle.
+    pub(crate) fn attach(&self, path: &str) -> io::Result<std::os::windows::io::OwnedHandle> {
+        use crate::ffi;
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use std::ptr::null_mut;
+
+        // start passes only the result of mapped_reads::volume on this disk.
+        // The target never comes from an application path or an environment variable.
+        let device = path
+            .strip_prefix(r"\\?\GLOBALROOT")
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut target: Vec<_> = device.encode_utf16().collect();
+        let mut name: Vec<_> = format!(r"\??\{}", self.0.point()).encode_utf16().collect();
+        let mut object = counted(&mut name)?;
+        let destination = counted(&mut target)?;
+        let mut attributes = ffi::OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<ffi::OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: null_mut(),
+            ObjectName: &mut object,
+            Attributes: 0x40, // OBJ_CASE_INSENSITIVE only. Never OPENIF or PERMANENT.
+            SecurityDescriptor: null_mut(),
+            SecurityQualityOfService: null_mut(),
+        };
+
+        // Check global names as well as local ones. The local create itself
+        // is exclusive, even if two owners passed the earlier readiness check.
+        self.0.check_unmapped()?;
+        let mut raw = null_mut();
+        const SYMBOLIC_LINK_QUERY: u32 = 1;
+        // SAFETY: the counted names own their exact UTF-16 buffers across the
+        // call, all input structures are initialized, and raw is an out slot.
+        let status = unsafe {
+            ffi::NtCreateSymbolicLinkObject(
+                &mut raw,
+                SYMBOLIC_LINK_QUERY,
+                &mut attributes,
+                &destination,
+            )
+        };
+        if status < 0 || raw.is_null() {
+            return Err(if status == 0xc000_0035_u32 as i32 {
+                io::ErrorKind::AddrInUse.into()
+            } else {
+                io::Error::other(format!("session drive creation: {status:#x}"))
+            });
+        }
+        // SAFETY: successful create transfers one owned kernel object handle.
+        // Drop it even on an unexpected informational status or failed readback.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if status != 0 {
+            return Err(io::ErrorKind::AddrInUse.into());
+        }
+
+        let point: Vec<_> = self
+            .0
+            .point()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut current = [0u16; 256];
+        // SAFETY: terminated point and writable output size in UTF-16 units.
+        let n = unsafe {
+            ffi::QueryDosDeviceW(point.as_ptr(), current.as_mut_ptr(), current.len() as u32)
+        } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n <= target.len()
+            || n > current.len()
+            || current[..target.len()] != target
+            || current[target.len()..n].iter().any(|&u| u != 0)
+            || crate::logical_drives() & self.0.bit() == 0
+        {
+            return Err(io::Error::other("unconfirmed session drive"));
+        }
+        Ok(handle)
     }
 }

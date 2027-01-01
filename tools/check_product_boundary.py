@@ -769,6 +769,34 @@ def shared_part_violations(path, source):
                 break
 
 
+def session_drive_call_is_gated(source):
+    """Locate the native call in the reviewed DriveClaim::attach item, ignoring non-code braces."""
+    tokens, offsets = rust_tokens(source)
+    name = "NtCreateSymbolicLinkObject"
+    if tokens.count(name) != 1:
+        return False
+    call = tokens.index(name)
+    for start, token in enumerate(tokens):
+        if token != "#" or tokens[start + 1 : start + 2] != ["["]:
+            continue
+        impl = matching(tokens, start + 1) + 1
+        if tokens[impl : impl + 3] != ["impl", "DriveClaim", "{"]:
+            continue
+        attribute = source[offsets[start] : offsets[impl - 1] + 1]
+        if not re.fullmatch(r'#\s*\[\s*cfg\s*\(\s*feature\s*=\s*"session-drive"\s*\)\s*]', attribute):
+            continue
+        end = matching(tokens, impl + 2)
+        if not impl + 2 < call < end < len(tokens):
+            continue
+        item = impl + 3
+        while item < end:
+            after = item_end(tokens, item, inner=False)
+            if item < call < after <= end:
+                return tokens[item : item + 7] == ["pub", "(", "crate", ")", "fn", "attach", "("]
+            item = after
+    return False
+
+
 def unsafe_violations(path, source):
     """Enforce each crate's documented unsafe boundary."""
     found = []
@@ -873,6 +901,18 @@ def unsafe_violations(path, source):
         and (re.search(r'\bextern\s*(?:"[^"]*"\s*)?\{', code) or "#[link(" in code)
     ):
         found.append((1, "WinFsp imports belong only in src/ffi.rs"))
+    if crate == "layerfs-winfsp" and "NtCreateSymbolicLinkObject" in code:
+        if relative.as_posix() == "src/drive.rs":
+            compact = "".join(code.split())
+            if (
+                code.count("NtCreateSymbolicLinkObject") != 1
+                or not session_drive_call_is_gated(source)
+                or "ffi::NtCreateSymbolicLinkObject(&mutraw,SYMBOLIC_LINK_QUERY,&mutattributes,&destination,)"
+                not in compact
+            ):
+                found.append((1, "WinFsp session links require one call in the gated DriveClaim::attach"))
+        elif relative.as_posix() != "src/ffi.rs":
+            found.append((1, "WinFsp session links belong only in src/drive.rs"))
     if crate == "layerfs-winfsp" and relative.as_posix() == "src/ffi.rs":
         allowed = {
             "FspFileSystemCreate",
@@ -883,10 +923,23 @@ def unsafe_violations(path, source):
             "FspFileSystemStopDispatcher",
             "GetLogicalDrives",
             "QueryDosDeviceW",
+            "NtCreateSymbolicLinkObject",
         }
+        compact = "".join(code.split())
+        session_import = (
+            '#[cfg(feature="session-drive")]#[link(name="ntdll")]extern"system"{'
+            "pub(crate)fnNtCreateSymbolicLinkObject(link:*mut*mutc_void,access:u32,"
+            "attributes:*mutOBJECT_ATTRIBUTES,target:*constUNICODE_STRING,)->NTSTATUS;}"
+        )
+        if (
+            compact.count(session_import) != 1
+            or code.count("NtCreateSymbolicLinkObject") != 1
+            or compact.count("#[link(") != 1
+        ):
+            found.append((1, "WinFsp permits only the feature-gated session drive import"))
         names = re.findall(r"\bfn\s+(\w+)\s*\(", code)
         if set(names) != allowed or len(names) != len(allowed):
-            found.append((1, "WinFsp imports are limited to disk lifecycle and drive queries"))
+            found.append((1, "WinFsp imports are limited to disk lifecycle, drive queries and session links"))
     entry = "src/main.rs" if crate == "layerfs-service" else "src/lib.rs"
     if relative.as_posix() == entry and UNSAFE_ROOT_ATTR[crate] not in source:
         found.append((1, f"crate root must declare {UNSAFE_ROOT_ATTR[crate]}"))

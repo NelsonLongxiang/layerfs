@@ -708,3 +708,84 @@ fn directory_windows() {
     reopened.close();
     println!("WINDOWS 1057 entries, 160 removed, reused name, rename, commit, reopen");
 }
+
+fn check_test_letter(root: &std::path::Path, state: &str) {
+    let name = root.to_str().unwrap();
+    assert!(name.len() == 3 && name.ends_with(":\\"));
+    let probe = PathBuf::from(std::env::var_os("LAYERFS_TEST_DRIVE_PROBE").unwrap());
+    assert!(probe.is_absolute());
+    let check = Command::new(probe)
+        .args([
+            "--ignored",
+            "--exact",
+            "observe_claimed_letter",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("LAYERFS_TEST_LETTER", &name[..1])
+        .env("LAYERFS_TEST_STATE", state)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let output = String::from_utf8(check.stdout).unwrap();
+    assert!(
+        check.status.success() && output.contains("1 passed"),
+        "{output}"
+    );
+    assert!(output.contains(if state == "live" {
+        "competing-claim=refused"
+    } else {
+        "exact-letter-free=true"
+    }));
+    println!("{output}");
+}
+
+#[test]
+#[ignore = "isolated NTFS, ordinary logon, WinFsp and the drive test executable"]
+fn temporary_drive_owner_exit() {
+    let fixture = Fixture::create("owner-exit", 3);
+    let mut owner = fixture.start("only-child", true);
+    let root = owner.root.clone();
+    check_test_letter(&root, "live");
+    fs::write(root.join("note.txt"), b"stored before exit").unwrap();
+    let saved = owner
+        .send(b"C")
+        .strip_prefix("COMMITTED ")
+        .unwrap()
+        .to_owned();
+    let reader = File::open(root.join("note.txt")).unwrap();
+    // Only terminate the direct child this fixture owns, never by PID or name.
+    owner.child.kill().unwrap();
+    owner.exited(false);
+    check_test_letter(&root, "gone");
+    drop(reader);
+    assert!(owner.scratch.join("1.sqlite").is_file());
+    println!("LOST owner exited, letter gone, unconfirmed overlay preserved");
+    let fresh = fixture.start("fresh", false);
+    assert_eq!(fresh.root, root);
+    assert_eq!(fresh.head, saved);
+    verify_tree(&fresh, 3, b"stored before exit");
+    fresh.close();
+    check_test_letter(&root, "gone");
+}
+
+#[test]
+#[ignore = "isolated NTFS, ordinary logon, WinFsp and the drive test executable"]
+fn temporary_drive_active_root() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::create("held-root", 1);
+    let mut disk = fixture.start("hold", true);
+    let root = disk.root.clone();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0200_0000)
+        .open(&root)
+        .unwrap();
+    assert_eq!(disk.send(b"U"), "BUSY");
+    check_test_letter(&root, "live");
+    assert!(reader.metadata().unwrap().is_dir());
+    verify_tree(&disk, 1, b"imported");
+    drop(reader);
+    disk.close();
+    check_test_letter(&root, "gone");
+}
