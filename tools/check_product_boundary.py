@@ -769,6 +769,34 @@ def shared_part_violations(path, source):
                 break
 
 
+def session_drive_call_is_gated(source):
+    """Locate the native call in the reviewed DriveClaim::attach item, ignoring non-code braces."""
+    tokens, offsets = rust_tokens(source)
+    name = "NtCreateSymbolicLinkObject"
+    if tokens.count(name) != 1:
+        return False
+    call = tokens.index(name)
+    for start, token in enumerate(tokens):
+        if token != "#" or tokens[start + 1 : start + 2] != ["["]:
+            continue
+        impl = matching(tokens, start + 1) + 1
+        if tokens[impl : impl + 3] != ["impl", "DriveClaim", "{"]:
+            continue
+        attribute = source[offsets[start] : offsets[impl - 1] + 1]
+        if not re.fullmatch(r'#\s*\[\s*cfg\s*\(\s*feature\s*=\s*"session-drive"\s*\)\s*]', attribute):
+            continue
+        end = matching(tokens, impl + 2)
+        if not impl + 2 < call < end < len(tokens):
+            continue
+        item = impl + 3
+        while item < end:
+            after = item_end(tokens, item, inner=False)
+            if item < call < after <= end:
+                return tokens[item : item + 7] == ["pub", "(", "crate", ")", "fn", "attach", "("]
+            item = after
+    return False
+
+
 def unsafe_violations(path, source):
     """Enforce each crate's documented unsafe boundary."""
     found = []
@@ -878,11 +906,11 @@ def unsafe_violations(path, source):
             compact = "".join(code.split())
             if (
                 code.count("NtCreateSymbolicLinkObject") != 1
-                or '#[cfg(feature="session-drive")]implDriveClaim{' not in compact
+                or not session_drive_call_is_gated(source)
                 or "ffi::NtCreateSymbolicLinkObject(&mutraw,SYMBOLIC_LINK_QUERY,&mutattributes,&destination,)"
                 not in compact
             ):
-                found.append((1, "WinFsp session links permit one reviewed drive claim"))
+                found.append((1, "WinFsp session links require one call in the gated DriveClaim::attach"))
         elif relative.as_posix() != "src/ffi.rs":
             found.append((1, "WinFsp session links belong only in src/drive.rs"))
     if crate == "layerfs-winfsp" and relative.as_posix() == "src/ffi.rs":
